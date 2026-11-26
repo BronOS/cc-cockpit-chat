@@ -461,9 +461,14 @@ test('the window: only links from the document open; Discuss and Ask texts are t
   const d = await o.discuss()
   assert.match(d.text, /deploy/)
   assert.ok(d.text.length <= 4100)
-  const a = await o.ask()
+  const a = await o.ask({ view: 'v1', access: 'owner' })
   assert.match(a.text, /^Conversation: Ann Example\n/)
   assert.match(a.text, /deploy/)
+  assert.match((await o.ask({ view: 'v2', access: 'write' })).text, /deploy/, 'a write guest may ask')
+  // A non-writer's copy gets nothing (core refuses a read guest first; this is the plugin's own check).
+  assert.equal(await o.ask({ view: 'v3', access: 'read' }), null)
+  assert.equal(await o.ask(), null, 'no from')
+  assert.equal(await o.ask({ view: 'v4' }), null, 'no access')
   // The page's own Discuss and New session are gone: a result action does nothing.
   o.close({ kind: 'value', value: { action: 'discuss' } })
   await settle({ h })

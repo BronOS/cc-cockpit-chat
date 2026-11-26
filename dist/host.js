@@ -697,6 +697,9 @@ function start(ctx, io = {}) {
     await fill(w)
   }
 
+  /** A copy that may write (the owner's or a write guest's), from the app's `from`. */
+  const writer = (from) => Boolean(from) && typeof from === 'object' && (from.access === 'owner' || from.access === 'write')
+
   // The conversation windows open now, by notes key (one window per conversation).
   const windows = new Map()
 
@@ -738,7 +741,9 @@ function start(ctx, io = {}) {
     // Every conversation, alerts included (an alert group has no inbox-item type: the toolbar shows
     // Discuss because this handler is there).
     if (typeof handle.onDiscuss === 'function') handle.onDiscuss(() => discussText(w))
-    if (typeof handle.onAsk === 'function') handle.onAsk(() => askText(w))
+    // Ask only for a writer's copy (the owner's or a write guest's): core already refuses a read guest
+    // (GUEST_CLASS); this is the same check Jira and Gmail make, so a missing or odd `from` gets nothing too.
+    if (typeof handle.onAsk === 'function') handle.onAsk((from) => (writer(from) ? askText(w) : null))
     // Mark read on open: only once an owner's copy connected, never for a guest's.
     if (typeof handle.onConnect === 'function') {
       handle.onConnect((from) => {
