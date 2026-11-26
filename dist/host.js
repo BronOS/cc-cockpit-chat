@@ -723,8 +723,10 @@ function start(ctx, io = {}) {
       setNotice(`Cannot open the conversation: ${e && e.message ? e.message : e}`, 'error')
       return null
     }
-    const views = perViewHandle(handle)
-    const page = makePage(views, { ctx })
+    // On an app before overlays.perView (no handle.onConnect) the kit runs in holder mode: one page, read
+    // access (such an app does not say who looks), greeted when the page says hello; no Try again and no
+    // mark read on open there, Discuss still works.
+    const page = makePage(handle, { ctx })
     const w = { id, key: v.key, title: v.title, handle, page, t: null, filling: null, ended: false, owner: false, marked: false, refusal: overlayRefusal(handle) }
     windows.set(v.key, w)
     const end = () => {
@@ -738,30 +740,14 @@ function start(ctx, io = {}) {
     if (typeof handle.onDiscuss === 'function') handle.onDiscuss(() => discussText(w))
     if (typeof handle.onAsk === 'function') handle.onAsk(() => askText(w))
     // Mark read on open: only once an owner's copy connected, never for a guest's.
-    views.onConnect((from) => {
-      if (!from || from.access !== 'owner') return
-      w.owner = true
-      markWhenSeen(w)
-    })
-    return w
-  }
-
-  /**
-   * The handle as makePage needs it. An app with overlays.perView has onConnect; an older one has one
-   * page, the owner's (a guest gets no page that is not perView), so it gets one copy, `solo`, at once,
-   * and every post is the overlay's one post (the app holds it until the page has loaded).
-   */
-  function perViewHandle(handle) {
-    if (typeof handle.onConnect === 'function') return handle
-    const solo = { view: 'solo', access: 'owner', copy: 'solo' }
-    return {
-      post: (m) => handle.post(m),
-      onMessage: (fn) => handle.onMessage((m) => fn(m, solo)),
-      onConnect: (fn) => {
-        queueMicrotask(() => fn(solo))
-        return () => {}
-      },
+    if (typeof handle.onConnect === 'function') {
+      handle.onConnect((from) => {
+        if (!from || from.access !== 'owner') return
+        w.owner = true
+        markWhenSeen(w)
+      })
     }
+    return w
   }
 
   /** The read's error text: Google Chat unreachable, or why this conversation could not be read. */

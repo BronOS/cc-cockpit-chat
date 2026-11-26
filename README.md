@@ -38,8 +38,8 @@ Each project signs in on its own: two projects can use different Google accounts
 - **Jev triage (`bronos.jev-triage`) for sorting** (it needs the Jev plugin). Without it the lanes
   work unsorted and the panel says triage is off.
 - Notes, the note for Claude and Ask in the conversation window need a cc-cockpit with overlay notes
-  and Ask (the overlay foundation). An older app opens the same window without them; Discuss with
-  Claude works there too. The Reviewer is no longer used (Chat 0.4.0); notes made in it are not carried over.
+  and Ask (the overlay foundation). An older app opens the same window read-only, without them (no
+  Try again, no mark read on open); Discuss with Claude works there too. The Reviewer is no longer used (Chat 0.4.0); notes made in it are not carried over.
 
 ## Set up Google Cloud
 

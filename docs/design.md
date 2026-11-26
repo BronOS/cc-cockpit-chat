@@ -368,8 +368,9 @@ Gmail. No ↗.
   and `onAsk` (the readable text). An alert group has no `inbox-item` type.
 - Mark read on open (`markReadOnOpen`): once, when an owner's copy is connected and the conversation
   is in the window; never for a guest's copy.
-- An app without per-view copies (no `handle.onConnect`): the same page as the owner's one copy,
-  without notes and Ask; Discuss with Claude works.
+- An app without per-view copies (no `handle.onConnect`): the kit's holder mode (kit 0.1.1), one
+  page with read access (such an app does not say who looks), greeted when it says hello; without
+  notes and Ask, no Try again, no mark read on open; Discuss with Claude works.
 - The panel's Discuss / New send `About the Google Chat conversation "<title>" in <space>` +
   readable text.
 
