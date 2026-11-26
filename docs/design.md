@@ -15,12 +15,13 @@ Prior art (port its decisions, not its user-specific text): the old cockpit's Ch
 read / unread marks). It read messages through the `gws` CLI and the read state with a sign-in of
 its own; this plugin talks to the Chat REST API itself with one sign-in.
 
-Manifest: `services: { uses: { triage: 1, reviewer: 1 } }` (both optional at run time, as in
-Gmail); a panel (default zone right) with lanes; CLI `ccc chat`. Needs cc-cockpit 0.9.2+
-(`ctx.oauth`, `ctx.secrets`, `ctx.panels.header`, `ctx.openExternal`, reviewer `aside` came in
-0.9.1; 0.9.2 opens the links of a message in the browser and has Start over for a stuck sign-in).
-The reviewer's `companion` (0.9.3) is not used: no Jira issue beside a conversation in v1. On an
-app without the 0.9.1 members the panel says so instead of half working (0.9.1 itself cannot be
+Manifest: `services: { uses: { triage: 1 } }` (optional at run time), `overlays: { perView: true }`,
+`guests: { aware: true }`; a panel (default zone right) with lanes; CLI `ccc chat`. Needs cc-cockpit
+0.9.2+ (`ctx.oauth`, `ctx.secrets`, `ctx.panels.header`, `ctx.openExternal` came in 0.9.1; 0.9.2
+opens the links of a message in the browser and has Start over for a stuck sign-in). Until 0.3.3 a
+conversation opened in the Reviewer (`annotate`); since 0.4.0 it opens in the plugin's own window
+(below), and the Reviewer is not used. On an app without the 0.9.1 members the panel says so
+instead of half working (0.9.1 itself cannot be
 told from 0.9.2 by the API: the README says 0.9.2).
 
 ## Answers (2026-11-03)
@@ -340,24 +341,37 @@ bold when unread. Click / Enter opens the conversation; hover buttons: the triag
 ("action ▾"), Mark read or Mark unread (when the row has a target), Discuss, New; keyboard as
 Gmail. No ↗.
 
-## The conversation view (reviewer annotate, as Gmail)
+## The conversation window (0.4.0, the cc-cockpit overlay kit)
 
 - Fresh on open: a thread is `messages.list filter=thread.name` (100, oldest first shown); a DM,
   group chat or flat space its newest 50; a note when older ones are left out. An alert row: the
   alert messages of the last poll.
 - Each message a card: sender, time, an "unread" mark (the row's new messages, and those of others
   after the first of them), the quoted message as a quote, the body from `formattedText` by our own
-  builder into the reviewer's allow-list (escape everything; `*bold*`, `_italic_`, `~strike~`,
+  builder into the kit renderer's allow-list (escape everything; `*bold*`, `_italic_`, `~strike~`,
   `` `code` ``, ```` ``` ```` blocks, `<url|label>` and bare links http(s) only, `<users/ID>` as
   **@Name**), bot `cardsV2` as quotes (header, text rows through Gmail's HTML sanitizer, buttons as
   links), reactions as one line, a deleted message as "(deleted)".
 - Pictures: uploaded raster attachments through `media.download`, the newest first, magic-number
   checked, Gmail's budgets and cache (`images.js`: 15, 700 KiB, 7.5 MiB, 10 s); Drive files as
   `https://drive.google.com/open?id=<id>` links (a file, not Chat); other files listed by name.
-- `aside`: space, kind, threading, members (`membershipCount`), messages shown, unread. No Chat link.
-- Annotate gets no `url` (no "Open in browser" icon: answer 2).
-- Discuss / New send `About the Google Chat conversation "<title>" in <space>` + readable text.
-  Without a reviewer: the plugin's own read-only page (Discuss, New session), as Gmail.
+- Details (side tab): space, kind, threading, members (`membershipCount`), messages shown, unread;
+  then the notes and the note for Claude. No Chat link (answer 2). Ask is the other side tab.
+- The window: `panels/thread.html` on the vendored kit (`vendor/cc-kit`, pinned by
+  `test/kit-pin.test.js`), started with `ready: 'manual'` before the read (the kit's loading state,
+  then the conversation opened at the newest message, or the read's error with the owner's Try
+  again, into the same window). The host holds the state in the kit's `makePage`, which gives every
+  view's copy the state by the access main filled in; `threadlogic.js` decides what a copy shows (a
+  read guest: no write controls). A second open focuses the window and reads again.
+- Every conversation, alert groups included: `notes: { key }` (`chat:<id>`, `chat:alert:<hash>`;
+  only when the app has `ctx.notes`), `onDiscuss` (the latest messages, capped at 4000 characters)
+  and `onAsk` (the readable text). An alert group has no `inbox-item` type.
+- Mark read on open (`markReadOnOpen`): once, when an owner's copy is connected and the conversation
+  is in the window; never for a guest's copy.
+- An app without per-view copies (no `handle.onConnect`): the same page as the owner's one copy,
+  without notes and Ask; Discuss with Claude works.
+- The panel's Discuss / New send `About the Google Chat conversation "<title>" in <space>` +
+  readable text.
 
 ## CLI
 
