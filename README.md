@@ -15,9 +15,10 @@ message. There is no "open in Chat" link anywhere.
 - **Triage**: each lane is sorted by priority (urgent, action, fyi, noise), then the newest message.
   An unread conversation that @mentions you by name is at least action; alert groups are noise; the
   rest is judged by Jev through jev-triage.
-- **Discuss with Claude**: click a row and the conversation opens in the reviewer overlay as a clean
-  page (every message as a card, its pictures, its files listed), where you select text to add notes
-  and press Discuss (the Claude tab you are looking at) or New session.
+- **Discuss with Claude**: click a row and the conversation opens in its own window as a clean page
+  (every message as a card, its pictures, its files listed), at the newest message. Select text to add
+  a note or to Ask about it; the side tabs are Details and Ask (a quick answer about the conversation);
+  the window's Discuss with Claude sends it, with your notes, to a Claude tab or a new session.
 - **Mark read / Mark unread** on each row, and `ccc chat read|unread <id>`.
 - `ccc chat ...` from any tab of the project.
 
@@ -36,10 +37,9 @@ Each project signs in on its own: two projects can use different Google accounts
   works here too.
 - **Jev triage (`bronos.jev-triage`) for sorting** (it needs the Jev plugin). Without it the lanes
   work unsorted and the panel says triage is off.
-- What opening a conversation shows, by reviewer: the bundled reviewer shows the clean page with its
-  pictures, a details column, notes, Discuss and New session; a reviewer whose `annotate` takes text
-  only gets the conversation as plain text; without one, the plugin's own read-only page with the
-  same page and Discuss and New session buttons (no notes).
+- Notes, the note for Claude and Ask in the conversation window need a cc-cockpit with overlay notes
+  and Ask (the overlay foundation). An older app opens the same window read-only, without them (no
+  Try again, no mark read on open); Discuss with Claude works there too. The Reviewer is no longer used (Chat 0.4.0); notes made in it are not carried over.
 
 ## Set up Google Cloud
 
@@ -124,16 +124,22 @@ same project. Inbox 0.2.0 reads v2; an older Inbox (v1) no longer gets Chat from
 Providing needs no newer app; Inbox 0.2.0 reading it needs cc-cockpit 0.10.0, and the toolbar buttons below
 need an app with `ctx.overlay.buttons` (0.10).
 
-**Conversation overlays.** A conversation opens with the overlay type `inbox-item { source: "bronos.chat", id }`
-(the reviewer gets it in `prepare` and `annotate`; our own reader page starts at once with
-`ready: 'manual'`, before the conversation is read, and drops its loader once it is drawn). On an app
-that has `ctx.overlay.buttons`, the overlay of one of this plugin's own conversations gets Mark read /
-Mark unread in its toolbar (the same code as the feed's `act`; a failure shows in the panel's notice),
-and the reader page's Discuss with Claude sends the latest messages (capped). Only a conversation still
-in the feed gets the buttons. Only an overlay this plugin or the project's `reviewer` provider opened gets them (the app's
-`opener`, not the overlay's data; the reviewer is the one `ctx.services.provider('reviewer')` names when the
-buttons are asked for, so a replacement reviewer the project picked gets them and the bundled `cockpit.reviewer`, not
-picked, does not; an older app without `ctx.services.provider` trusts `cockpit.reviewer`): another plugin opening an overlay that names one of our conversations gets none. An alert group row has no type.
+**Conversation windows.** A conversation opens in the plugin's own window (`panels/thread.html`) with the overlay type
+`inbox-item { source: "bronos.chat", id }` and the notes key `chat:<id>` (an alert group: `chat:alert:<hash>`, and no
+type). The window starts at once with `ready: 'manual'`, before the conversation is read, and shows it once it is read;
+a second open of the same conversation focuses its window and reads it again. On an app that has
+`ctx.overlay.buttons`, the window of one of this plugin's own conversations gets Mark read / Mark unread in its toolbar
+(the same code as the feed's `act`; a failure shows in the panel's notice), and Discuss with Claude sends the latest
+messages (capped) on every conversation, alerts too. Only a conversation still in the feed gets the buttons, and only
+on a window this plugin opened (the app's `opener`, not the overlay's data): another plugin opening an overlay that
+names one of our conversations gets none.
+
+Each screen gets its own copy of the window (`overlays.perView`): the owner's desktop and browsers, and guests the
+project shows this plugin to (`guests.aware`). A read guest sees the conversation, the details and the notes, with
+no control that writes (no note editing, no note for Claude, no Ask); a write guest can add notes and Ask; Continue
+in a tab is the owner's. Mark read on open happens only when an owner's copy is up with the conversation in it, never
+for a guest's. The page is built on the cc-cockpit overlay kit, vendored in `vendor/cc-kit` and pinned by
+`test/kit-pin.test.js` (update it by copying a whole kit release over it).
 
 ## Read state: what Mark read and Mark unread change
 
@@ -210,10 +216,10 @@ space: its newest 50) and shows each message oldest first as a card: sender, tim
 mark, the message it quotes, its text, a bot's cards, its pictures and files, its reactions. The
 details column has the space, kind, threading, members, the people and the unread count.
 
-When reading the conversation fails (no network, a Google error), the reviewer's overlay stays open
-with the error and a **Try again** button, which reads it again in the same overlay (0.3.3; it needs
-cc-cockpit 0.13.2 or later; an older app closes the overlay as before and the error shows in the
-panel). A conversation that was never shown is not marked read.
+When reading the conversation fails (no network, a Google error), the window stays open with the
+error and a **Try again** button (the owner's; a guest sees only that it could not be loaded), which
+reads it again into the same window. The error shows in the panel's notice too. A conversation that
+was never shown is not marked read.
 
 The page is built by the plugin itself, never shown as Chat sent it: Chat's text marks (`*bold*`,
 `_italic_`, `~strike~`, code, links, @mentions) become plain tags, every text is escaped, links keep

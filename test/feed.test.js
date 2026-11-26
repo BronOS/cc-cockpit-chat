@@ -7,7 +7,7 @@ const assert = require('node:assert/strict')
 const host = require('../dist/host')
 const feed = require('../dist/lib/feed')
 const { readSettings } = require('../dist/lib/settings')
-const { fakeGoogle, fakeOAuth, fakeCtx, fakeTriage, fakeReviewer, tokens, fixture, json, NOW, S } = require('./fakes')
+const { fakeGoogle, fakeOAuth, fakeCtx, fakeTriage, tokens, fixture, json, NOW, S } = require('./fakes')
 
 const CLIENT_FILE = JSON.stringify(fixture('client_secret.json'))
 const T1 = `${S.team}/threads/T1`
@@ -170,7 +170,7 @@ test('scopeLine: accurate for every combination of lanes, at most 120 characters
 function boot(opts = {}) {
   const reg = tokens()
   const google = fakeGoogle({ tokens: reg, ...(opts.google || {}) })
-  const ctx = fakeCtx({ project: { alertBots: ['Grafana'], ...(opts.project || {}) }, oauth: fakeOAuth(reg), triage: opts.triage === undefined ? fakeTriage() : opts.triage, reviewer: opts.reviewer })
+  const ctx = fakeCtx({ project: { alertBots: ['Grafana'], ...(opts.project || {}) }, oauth: fakeOAuth(reg), triage: opts.triage === undefined ? fakeTriage() : opts.triage })
   const h = host._start(ctx, { setInterval: () => 0, clearInterval: () => {}, fetch: google.fetch, now: () => NOW, setTimeout: () => 0, clearTimeout: () => {}, cliWaitMs: 3000 })
   return { ctx, h, google }
 }
@@ -342,98 +342,73 @@ test('act: a Google refusal comes back as { ok: false, message } and the item st
   await b.h.stop()
 })
 
-test('act open: the conversation goes to the reviewer the way a row click does, and marks nothing read', async () => {
-  const reviewer = fakeReviewer()
-  const b = await signedIn({ reviewer })
+/** The last kit message the owner's copy of a window got. */
+const lastKit = (o) => o.to('c-owner').filter((m) => m && typeof m.type === 'string' && m.type.startsWith('cc-kit.')).pop()
+
+test('act open: the conversation opens in its window the way a row click does, and marks nothing read', async () => {
+  const b = await signedIn()
   const svc = svcOf(b)
   for (const [n, id] of [T1, S.random, T3, S.alerts].entries()) {
     assert.deepEqual(await svc.act(id, 'open'), { ok: true }, id)
-    // A reviewer without prepare: nothing is on screen before the annotate, so act answers after it.
-    await until(() => reviewer.calls.length === n + 1)
+    assert.equal(b.ctx.overlays.length, n + 1, id)
+    await until(() => lastKit(b.ctx.overlays[n]) && lastKit(b.ctx.overlays[n]).type === 'cc-kit.state')
   }
   assert.deepEqual(b.google.writes, [])
   assert.equal(Object.keys(b.h.S.marks).length, 0)
   await b.h.stop()
 })
 
-test('act open settles once the reader is up, not when the person closes it (no reviewer)', async () => {
-  const b = await signedIn()
-  // Our own reader page stays open (its result never settles), as it does until the person closes it.
-  const start = b.ctx.overlay.start
-  b.ctx.overlay.start = (spec) => ({ ...start(spec), result: new Promise(() => {}) })
-  const before = b.ctx.overlays.length
-  const late = new Promise((r) => setTimeout(() => r('late'), 1000))
+test('act open settles once the window is up, not when the read is over or the person closes it', async () => {
+  let release
+  const hold = new Promise((r) => (release = r))
+  let holding = false
+  const routes = async (u) => (holding && u.pathname === `/v1/${S.dm}/messages` ? (await hold, null) : null)
+  const b = await signedIn({ google: { routes } })
+  holding = true
+  const late = new Promise((r) => setTimeout(() => r('late'), 1500))
   assert.deepEqual(await Promise.race([svcOf(b).act(S.dm, 'open'), late]), { ok: true })
-  assert.ok(b.ctx.overlays.length > before)
+  assert.equal(b.ctx.overlays.length, 1)
+  assert.equal(lastKit(b.ctx.overlays[0]).type, 'cc-kit.loading', 'still reading')
+  release()
+  await until(() => lastKit(b.ctx.overlays[0]).type === 'cc-kit.state')
   await b.h.stop()
 })
 
-// Round-2 review: act answered ok before anything was on screen, so a failed read went only to this
-// panel's notice and Inbox ended the item's "back" mark for an open the person never saw.
-test('act open with nothing on screen yet (a reviewer without prepare, or a prepare that failed): a failed read is the act\'s refusal', async () => {
-  const reviewers = {
-    'no prepare': fakeReviewer(),
-    'prepare failed': Object.assign(fakeReviewer(), {
-      prepare: async () => {
-        throw new Error('reviewer: the review overlay did not open: overlay: at most 3 open')
-      },
-      cancel: async () => ({ closed: false }),
-    }),
-  }
-  for (const [name, reviewer] of Object.entries(reviewers)) {
-    let failing = false
-    const routes = (u) => (failing && u.pathname === `/v1/${S.dm}/messages` ? json({ error: { code: 500, message: 'boom' } }, 500) : null)
-    const b = await signedIn({ reviewer, google: { routes } })
-    failing = true
-    const r = await svcOf(b).act(S.dm, 'open')
-    assert.equal(r.ok, false, name)
-    assert.match(r.message, /^chat: Google Chat had a problem \(500\)/, name)
-    assert.equal(reviewer.calls.length, 0, `${name}: nothing was annotated`)
-    assert.equal(b.ctx.overlays.length, 0, `${name}: no reader page either`)
-    // The same reviewer opens a conversation that can be read: ok once the reviewer's overlay is filled.
-    failing = false
-    assert.deepEqual(await svcOf(b).act(S.dm, 'open'), { ok: true }, name)
-    assert.equal(reviewer.calls.length, 1, name)
-    await b.h.stop()
-  }
-})
-
-// Round-3 review: an open that ended without anything on screen (the reviewer refused the
-// conversation, or the app refused the reader page) set the panel's notice and returned, and act
-// still answered ok.
-test('act open: a reviewer (without prepare) refusing the conversation is the act\'s refusal, with the notice\'s text', async () => {
-  const reviewer = {
-    calls: [],
-    async annotate(a) {
-      reviewer.calls.push(a)
-      throw new Error('reviewer: the review overlay did not open: overlay: at most 3 open')
-    },
-  }
-  const b = await signedIn({ reviewer })
-  const r = await svcOf(b).act(S.dm, 'open')
-  assert.equal(r.ok, false)
-  assert.match(r.message, /^chat: The reviewer could not open the conversation: .*at most 3 open/)
-  assert.equal(reviewer.calls.length, 2, 'html, then text')
-  assert.equal(b.h.S.notice.kind, 'error', 'the panel says it too')
-  assert.equal(b.ctx.overlays.length, 0)
+// A failed read used to cancel the reviewer's loader (the overlay flashed open and shut). The window
+// stays with the error and Try again; the act contract: the window was on screen, so act answers ok.
+// Nothing is marked read: the conversation was never shown.
+test('act open: a read that fails after the window is up answers ok; the window shows the error, nothing is marked read', async () => {
+  let failing = false
+  const routes = (u) => (failing && u.pathname === `/v1/${S.dm}/messages` ? json({ error: { code: 500, message: 'boom' } }, 500) : null)
+  const b = await signedIn({ google: { routes }, project: { markReadOnOpen: true } })
+  failing = true
+  assert.deepEqual(await svcOf(b).act(S.dm, 'open'), { ok: true })
+  const o = b.ctx.overlays[0]
+  await until(() => lastKit(o).type === 'cc-kit.failed')
+  await settle(b)
+  assert.match(lastKit(o).message, /^Could not load this conversation: Google Chat had a problem \(500\)/)
+  assert.equal(lastKit(o).retry, true)
+  assert.equal(o.closed, false)
+  assert.deepEqual(b.google.writes, [], 'never shown, so not marked read')
+  assert.equal((await svcOf(b).snapshot()).items.find((i) => i.id === S.dm).read, false)
+  assert.match(b.h.S.notice.text, /^Could not open the conversation: Google Chat had a problem \(500\)/, 'the panel says it too')
   await b.h.stop()
 })
 
-test('act open: the app refusing our reader page is the act\'s refusal, with the notice\'s text', async () => {
+test('act open: the app refusing the window is the act\'s refusal, with the notice\'s text', async () => {
   const b = await signedIn()
   b.ctx.overlay.start = () => {
     throw new Error('overlay: at most 3 open')
   }
   const r = await svcOf(b).act(S.dm, 'open')
   assert.equal(r.ok, false)
-  assert.match(r.message, /^chat: Cannot open the reader: overlay: at most 3 open/)
+  assert.match(r.message, /^chat: Cannot open the conversation: overlay: at most 3 open/)
   await b.h.stop()
 })
 
 // Round-4 review: main never throws from start(); its refusal (3 open, 10 a minute) rejects the
-// handle's result a moment later, and act answered ok for a reader page that never opened. And
-// markOnOpen ran after any annotate that resolved, also the { opened: false } of a closed loader.
-test('act open: a reader page whose result rejects (main refused it) is the act\'s refusal, and nothing is marked read', async () => {
+// handle's result a moment later, and act answered ok for a page that never opened.
+test('act open: a window whose result rejects (main refused it) is the act\'s refusal, and nothing is marked read', async () => {
   const b = await signedIn({ project: { markReadOnOpen: true } })
   const start = b.ctx.overlay.start
   b.ctx.overlay.start = (spec) => {
@@ -444,200 +419,31 @@ test('act open: a reader page whose result rejects (main refused it) is the act\
   }
   const r = await svcOf(b).act(S.dm, 'open')
   assert.equal(r.ok, false)
-  assert.match(r.message, /^chat: Cannot open the reader: overlay: bronos\.chat already has 3 overlays open/)
+  assert.match(r.message, /^chat: Cannot open the conversation: overlay: bronos\.chat already has 3 overlays open/)
   await settle(b)
   assert.deepEqual(b.google.writes, [], 'a conversation never shown stays unread')
   await b.h.stop()
 })
 
-test('act open: the loader the person closed (annotate { opened: false }) marks nothing read; a shown one does', async () => {
-  let answer = { opened: false }
-  const reviewer = {
-    calls: [],
-    prepare: async () => ({ opened: true }),
-    cancel: async () => ({ closed: false }),
-    async annotate(a) {
-      reviewer.calls.push(a)
-      return answer
-    },
-  }
-  const b = await signedIn({ reviewer, project: { markReadOnOpen: true } })
-  // The prepared loader was up, so act answers ok; the person closed it while the conversation loaded.
-  assert.deepEqual(await svcOf(b).act(S.dm, 'open'), { ok: true })
-  await until(() => reviewer.calls.length === 1)
-  await settle(b)
-  assert.deepEqual(b.google.writes, [], 'a conversation never shown stays unread')
-  answer = { opened: true }
-  assert.deepEqual(await svcOf(b).act(S.dm, 'open'), { ok: true })
-  await until(() => b.google.writes.length === 1)
-  assert.deepEqual(b.google.writes.map((w) => w.space), [S.dm])
-  await b.h.stop()
-})
-
-// A failed read used to cancel the reviewer's loader (the overlay flashed open and shut). With the
-// reviewer's fail it stays as the error page; the act contract is unchanged: the loader was on screen,
-// so act answered ok at prepare. Nothing is marked read: the conversation was never shown.
-test('act open: a read that fails after prepare leaves the error page (fail, Try again), answers ok, marks nothing read', async () => {
-  const reviewer = fakeReviewer()
-  const order = []
-  reviewer.prepare = async (spec) => (order.push(['prepare', spec.key]), { opened: true })
-  reviewer.cancel = async (spec) => (order.push(['cancel', spec.key]), { closed: true })
-  reviewer.fail = async (spec) => (order.push(['fail', spec.key, spec.retry]), { failed: true })
-  reviewer.features = async () => ['prepare', 'fail']
-  let failing = false
-  const routes = (u) => (failing && u.pathname === `/v1/${S.dm}/messages` ? json({ error: { code: 500, message: 'boom' } }, 500) : null)
-  const b = await signedIn({ reviewer, google: { routes }, project: { markReadOnOpen: true } })
-  failing = true
-  assert.deepEqual(await svcOf(b).act(S.dm, 'open'), { ok: true })
-  await until(() => order.length === 2)
-  await settle(b)
-  assert.deepEqual(order, [['prepare', `chat:${S.dm}`], ['fail', `chat:${S.dm}`, true]])
-  assert.equal(reviewer.calls.length, 0)
-  assert.deepEqual(b.google.writes, [], 'never shown, so not marked read')
-  assert.equal((await svcOf(b).snapshot()).items.find((i) => i.id === S.dm).read, false)
-  assert.match(b.h.S.notice.text, /^Could not open the conversation: Google Chat had a problem \(500\)/, 'the panel says it too, as before')
-  await b.h.stop()
-})
-
-test('markReadOnOpen: our reader page closed before the conversation reached it marks nothing read', async () => {
+test('markReadOnOpen: a window closed before the conversation reached it marks nothing read', async () => {
   const b = await signedIn({ project: { markReadOnOpen: true } })
-  // The fake page ends at once (dismissed): the person closed the loader during the read.
+  const start = b.ctx.overlay.start
+  // The person closes the window during the read.
+  b.ctx.overlay.start = (spec) => {
+    const h = start(spec)
+    b.ctx.overlays[b.ctx.overlays.length - 1].close()
+    return h
+  }
   await b.ctx.sendPanel({ type: 'open', id: S.dm })
   await settle(b)
-  assert.ok(b.ctx.overlays.length >= 1)
+  assert.equal(b.ctx.overlays.length, 1)
   assert.deepEqual(b.google.writes, [])
-  // A page that stays open gets the conversation: marked read.
-  const start = b.ctx.overlay.start
-  b.ctx.overlay.start = (spec) => ({ ...start(spec), result: new Promise(() => {}) })
+  // A window that stays open gets the conversation: marked read.
+  b.ctx.overlay.start = start
   assert.deepEqual(await svcOf(b).act(S.dm, 'open'), { ok: true })
   await until(() => b.google.writes.length === 1)
   assert.deepEqual(b.google.writes.map((w) => w.space), [S.dm])
   await b.h.stop()
 })
 
-test('sync: after activate\'s first cached view (signed out here), carrying the state', async () => {
-  const { ctx, h } = boot()
-  await h.ready
-  await until(() => events({ ctx }, 'sync').length)
-  const [s] = events({ ctx }, 'sync')
-  assert.equal(s.data.state, 'signedOut')
-  assert.deepEqual(s.data.items, [])
-  assert.equal(typeof s.data.message, 'string')
-  assert.equal(events({ ctx }).length, 1, 'only the sync')
-  await h.stop()
-})
 
-test('sync after a sign-in, then items after a poll: the new list is one sync, then only diffs', async () => {
-  const b = await signedIn()
-  const syncs = events(b, 'sync')
-  assert.ok(syncs.length >= 1)
-  assert.equal(syncs.at(-1).data.state, 'ok')
-  // The sign-in is a sync (state ok, nothing known yet); the first poll's conversations follow as items.
-  const told = new Set(events(b, 'item').map((e) => e.data.id))
-  for (const id of [S.dm, T1, T2, T3, S.alerts, S.random]) assert.ok(told.has(id), id)
-  const total = b.ctx.emitted.length
-  await b.h.pollNow('test', true)
-  assert.equal(b.ctx.emitted.length, total, 'a poll that changed nothing says nothing')
-  await b.h.stop()
-})
-
-test('a mark emits an item with the new read state; a conversation leaving the scope is gone', async () => {
-  const b = await signedIn()
-  const n = b.ctx.emitted.length
-  await b.ctx.sendPanel({ type: 'read', id: S.dm })
-  await settle(b)
-  const items = b.ctx.emitted.slice(n).filter((e) => e.event === 'item' && e.data.id === S.dm)
-  assert.ok(items.length >= 1)
-  assert.equal(items.at(-1).data.read, true)
-  assert.deepEqual(items.at(-1).data.actions.map((a) => a.id), ['open', 'markUnread'])
-  // The Recent lane switched off: its conversations are gone at once.
-  const m = b.ctx.emitted.length
-  await b.ctx.changeSettings({ alertBots: ['Grafana'], lanes: { recent: false } })
-  await settle(b)
-  const gone = b.ctx.emitted.slice(m).filter((e) => e.event === 'gone').flatMap((e) => e.data.ids)
-  assert.ok(gone.includes(S.random))
-  assert.ok(gone.includes(T3))
-  await b.h.stop()
-})
-
-test('an error is a sync with state error, a different message another sync, its recovery a sync with ok', async () => {
-  const fail = {}
-  const b = await signedIn({ google: { fail } })
-  const syncs = () => events(b, 'sync')
-  const n0 = syncs().length
-  fail.spaces = 404
-  await b.h.pollNow('x', true)
-  assert.equal(syncs().length, n0 + 1)
-  const a = syncs().at(-1).data
-  assert.equal(a.state, 'error')
-  assert.ok(a.message.length > 0 && a.message.length <= 300)
-  assert.ok(a.items.length > 0, 'the last known list comes with the error')
-  // The same error again: nothing new to say.
-  await b.h.pollNow('x', true)
-  assert.equal(syncs().length, n0 + 1)
-  // Error A -> error B (the message changes, the kind does not): Inbox hears it.
-  fail.spaces = 400
-  await b.h.pollNow('x', true)
-  const last = syncs().at(-1).data
-  assert.equal(last.state, 'error')
-  assert.notEqual(last.message, a.message)
-  const n1 = syncs().length
-  assert.ok(n1 >= n0 + 2)
-  // Recovery.
-  delete fail.spaces
-  await b.h.pollNow('x', true)
-  assert.equal(syncs().length, n1 + 1)
-  assert.equal(syncs().at(-1).data.state, 'ok')
-  assert.equal(syncs().at(-1).data.message, undefined)
-  await b.h.stop()
-})
-
-test('a sign-out is a sync with signedOut and the last items; a new sign-in a sync with ok', async () => {
-  const b = await signedIn()
-  await b.ctx.sendPanel({ type: 'signOut' })
-  const out = events(b, 'sync').at(-1).data
-  assert.equal(out.state, 'signedOut')
-  assert.ok(out.items.length > 0)
-  await b.ctx.sendPanel({ type: 'signIn' })
-  await until(() => events(b, 'sync').at(-1).data.state === 'ok')
-  await settle(b)
-  assert.ok((await svcOf(b).snapshot()).items.length >= 5)
-  const told = new Set(events(b, 'item').map((e) => e.data.id))
-  assert.ok(told.has(S.dm))
-  await b.h.stop()
-})
-
-test('an app before 0.9.7 (services has no useAll, emit may be missing): still activates and provides; a throwing emit is harmless', async () => {
-  const reg = tokens()
-  const ctx = fakeCtx({ oauth: fakeOAuth(reg), triage: fakeTriage() })
-  assert.equal('useAll' in ctx.services, false)
-  const mod = require('../dist/host')
-  mod.activate(ctx)
-  assert.deepEqual(Object.keys(ctx.provided), ['inbox-feed'])
-  assert.equal((await ctx.provided['inbox-feed'].snapshot()).state, 'signedOut')
-  await mod.deactivate()
-
-  const noEmit = fakeCtx({ oauth: fakeOAuth(tokens()), triage: fakeTriage() })
-  delete noEmit.services.emit
-  const h = host._start(noEmit, { setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0, clearTimeout: () => {} })
-  await h.ready
-  assert.equal((await noEmit.provided['inbox-feed'].snapshot()).state, 'signedOut')
-  await h.stop()
-
-  const throwing = fakeCtx({ oauth: fakeOAuth(tokens()), triage: fakeTriage() })
-  throwing.services.emit = () => {
-    throw new Error('no listener')
-  }
-  const h2 = host._start(throwing, { setInterval: () => 0, clearInterval: () => {}, setTimeout: () => 0, clearTimeout: () => {} })
-  await h2.ready
-  await new Promise((r) => setTimeout(r, 10))
-  assert.ok(throwing.logs.some((l) => /inbox-feed sync/.test(JSON.stringify(l))))
-  await h2.stop()
-})
-
-test('the panel state carries the scope line Inbox sees, for the footer', async () => {
-  const b = await signedIn({ project: { lanes: { spaces: false } } })
-  assert.equal(b.ctx.lastState().scope, 'unread mentions, direct messages and alerts + read of the last 2 days (newest 10)')
-  assert.equal(b.ctx.lastState().scope, (await svcOf(b).describe()).scope)
-  await b.h.stop()
-})

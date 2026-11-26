@@ -300,15 +300,17 @@ function fakeStorage() {
 
 /**
  * A ctx good enough for dist/host.js: in-memory storage and secrets, recorded posts, headers,
- * badges, sessions, overlays, openExternal; services `triage` and `reviewer` from `opts`.
- * `opts.old`: the members cc-cockpit 0.9.1 added are left out.
+ * badges, sessions, overlays, openExternal, notes, appStorage; the service `triage` from `opts`.
+ * `opts.old`: the members cc-cockpit 0.9.1 added are left out; `opts.oldOverlay`: an app before
+ * per-view overlay copies, notes and Ask (no ctx.notes, no handle.onConnect / onAsk).
  */
 function fakeCtx(opts = {}) {
   const panelListeners = []
   const actionListeners = []
   const settingsListeners = []
   const dataDir = opts.dataDir || tmpDir()
-  const services = { triage: opts.triage || null, reviewer: opts.reviewer || null }
+  const services = { triage: opts.triage || null }
+  const appStore = new Map()
   const ctx = {
     api: 1,
     pluginId: 'bronos.chat',
@@ -335,6 +337,16 @@ function fakeCtx(opts = {}) {
       for (const fn of settingsListeners) await fn(ctx.settings)
     },
     storage: opts.storage || fakeStorage(),
+    appStorage: {
+      async get(k) {
+        return appStore.has(k) ? structuredClone(appStore.get(k)) : undefined
+      },
+      async set(k, v) {
+        appStore.set(k, structuredClone(v))
+      },
+    },
+    // The app's notes (cc-cockpit with overlay notes); the host only checks it is there.
+    notes: () => ({ list: async () => ({ global: '', notes: [], rev: 0 }), onChange: () => () => {} }),
     secrets: opts.secrets || fakeSecrets(),
     oauth: opts.oauth,
     log: {
@@ -383,24 +395,54 @@ function fakeCtx(opts = {}) {
       for (const fn of actionListeners) await fn(id)
     },
     overlay: {
+      /**
+       * An overlay as main runs one: `result` settles when it closes (`o.close(answer)`), or rejects at once
+       * when `opts.overlayRefuse` plays main's refusal. A newer app (overlays.perView) has onConnect and
+       * onAsk, and the owner's copy connects as its page loads (`opts.connect === false`: none does;
+       * `o.connect(from)` connects one); `opts.oldOverlay` plays an app before per-view copies and notes.
+       * `o.posts` holds every message, `o.sent` each with the copy it named.
+       */
       start(spec) {
-        const o = { spec, posts: [], listeners: [], answer: opts.overlayAnswer || { kind: 'dismissed' } }
+        if (opts.overlayThrow) throw new Error(opts.overlayThrow)
+        const o = { spec, posts: [], sent: [], listeners: [], connects: [], disconnects: [], focused: 0, closed: false }
         ctx.overlays.push(o)
-        const result = Promise.resolve(o.answer)
-        o.send = (m) => o.listeners.forEach((fn) => fn(structuredClone(m)))
-        return {
+        let settle
+        const result = new Promise((resolve, reject) => (settle = { resolve, reject }))
+        result.catch(() => {})
+        if (opts.overlayRefuse) settle.reject(new Error(opts.overlayRefuse))
+        o.close = (answer = { kind: 'dismissed' }) => {
+          o.closed = true
+          settle.resolve(answer)
+        }
+        o.owner = { view: 'desktop', access: 'owner', copy: 'c-owner' }
+        o.connect = (from) => o.connects.forEach((fn) => fn({ ...from }))
+        o.disconnect = (from) => o.disconnects.forEach((fn) => fn({ ...from }))
+        o.send = (m, from = o.owner) => o.listeners.forEach((fn) => fn(structuredClone(m), opts.oldOverlay ? undefined : { ...from }))
+        /** The messages one copy got, in order. */
+        o.to = (copy) => o.sent.filter((s) => s.copy === copy).map((s) => s.m)
+        const handle = {
           result,
-          post: (m) => {
+          post: (m, to) => {
             if (JSON.stringify(m).length > 1040384) throw new Error('overlay message over 1,040,384 chars of JSON')
             o.posts.push(structuredClone(m))
+            o.sent.push({ copy: to && to.copy, m: structuredClone(m) })
           },
           onMessage: (fn) => (o.listeners.push(fn), () => {}),
           onDiscuss: (fn) => ((o.discuss = fn), () => {}),
           close() {
-            o.closed = true
+            o.close()
           },
-          focus() {},
+          focus() {
+            o.focused++
+          },
         }
+        if (!opts.oldOverlay) {
+          handle.onConnect = (fn) => (o.connects.push(fn), () => {})
+          handle.onDisconnect = (fn) => (o.disconnects.push(fn), () => {})
+          handle.onAsk = (fn) => ((o.ask = fn), () => {})
+          if (opts.connect !== false && !opts.overlayRefuse) queueMicrotask(() => o.connect(o.owner))
+        }
+        return handle
       },
     },
     sessions: {
@@ -443,8 +485,6 @@ function fakeCtx(opts = {}) {
         })
       },
       available: (name) => Boolean(services[name]),
-      // A newer app's pick for a used name (ctx.services.provider); tests that need another reviewer replace it.
-      provider: (name) => (services[name] ? `cockpit.${name}` : null),
       provide: (name, impl) => void (ctx.provided[name] = impl),
       emit: (name, event, data) => void ctx.emitted.push({ name, event, data }),
       caller: () => undefined,
@@ -458,6 +498,7 @@ function fakeCtx(opts = {}) {
   }
   // `opts.buttons`: an app with ctx.overlay.buttons (the inbox redesign); without it, as before.
   if (opts.buttons) ctx.overlay.buttons = (name, provider) => (ctx.buttonProviders.push({ name, provider }), () => {})
+  if (opts.oldOverlay) delete ctx.notes
   if (opts.old) {
     delete ctx.oauth
     delete ctx.secrets
@@ -496,17 +537,4 @@ function fakeTriage() {
   return t
 }
 
-/** A fake reviewer with annotate; `refuseHtml` plays one whose annotate takes text only. */
-function fakeReviewer(opts = {}) {
-  const r = {
-    calls: [],
-    async annotate(a) {
-      r.calls.push(a)
-      if (opts.refuseHtml && a.html !== undefined) throw new Error('annotate: html is not supported')
-      return { opened: true }
-    },
-  }
-  return r
-}
-
-module.exports = { fixture, fakeGoogle, fakeOAuth, fakeSecrets, fakeStorage, fakeCtx, fakeTriage, fakeReviewer, tokens, world, msg, ago, tmpDir, picture, json, CHAT, PEOPLE, OAUTH, NOW, ME_EMAIL, CLIENT_ID, CLIENT_SECRET, SETTINGS_CLIENT, ALL_SCOPES, U, S, NAMES }
+module.exports = { fixture, fakeGoogle, fakeOAuth, fakeSecrets, fakeStorage, fakeCtx, fakeTriage, tokens, world, msg, ago, tmpDir, picture, json, CHAT, PEOPLE, OAUTH, NOW, ME_EMAIL, CLIENT_ID, CLIENT_SECRET, SETTINGS_CLIENT, ALL_SCOPES, U, S, NAMES }

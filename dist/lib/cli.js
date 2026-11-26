@@ -145,7 +145,7 @@ function statusText(st, now = Date.now()) {
   lines.push(`last poll ${st.lastPoll ? `${stamp(st.lastPoll)} (${ago(st.lastPoll, now)})` : 'none yet'}${st.polling ? ', polling now' : ''}; every ${st.pollMinutes} min while this project is open${st.backoffMinutes ? ` (now every ${st.backoffMinutes} min: Google Chat was busy)` : ''}`)
   lines.push(`lanes     ${countsLine(st)}`)
   lines.push(`triage    ${st.triage}`)
-  lines.push(`view      ${st.annotate}`)
+  lines.push(`view      ${st.view}`)
   lines.push(`marks     ${st.markReadOnOpen ? 'Mark read / unread, and opening an unread row marks it read (markReadOnOpen)' : 'Mark read / unread only (markReadOnOpen is off)'}`)
   for (const p of st.problems || []) lines.push(`problem   ${p}`)
   if (st.error) lines.push(`error     ${st.error}`)

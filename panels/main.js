@@ -214,7 +214,7 @@ function renderRow(r) {
     class: `row${r.unread ? ' unread' : ''}${r.pending ? ' pending' : ''}`,
     tabindex: '0',
     'aria-label': `${v.head.dm ? 'Direct message, ' : ''}${headText}: ${v.message}${r.unread ? ' (unread)' : ''}. Enter opens it.`,
-    title: `${headText}\n${v.message}\nClick to open${state.annotate ? ' (notes, Discuss, New session)' : ''}${r.unread && r.canRead && state.markReadOnOpen ? '; opening marks it read' : ''}${r.noTarget ? '\nChat cannot mark this one from here (a reply in a thread you do not follow)' : ''}`,
+    title: `${headText}\n${v.message}\nClick to open${r.unread && r.canRead && state.markReadOnOpen ? '; opening marks it read' : ''}${r.noTarget ? '\nChat cannot mark this one from here (a reply in a thread you do not follow)' : ''}`,
   })
   li.dataset.id = r.id
   li.addEventListener('click', (ev) => {

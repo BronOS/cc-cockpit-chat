@@ -26,7 +26,7 @@ const noComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/
 
 test('the manifest: id, api, entry points and files exist, the services it uses', () => {
   assert.equal(manifest.id, 'bronos.chat')
-  assert.equal(manifest.version, '0.3.3')
+  assert.equal(manifest.version, '0.4.0')
   assert.equal(manifest.api, 1)
   assert.equal(manifest.license, 'MIT')
   assert.ok(fs.existsSync(path.join(ROOT, manifest.main)))
@@ -34,7 +34,10 @@ test('the manifest: id, api, entry points and files exist, the services it uses'
     assert.ok(fs.existsSync(path.join(ROOT, p.entry)))
     assert.ok(fs.existsSync(path.join(ROOT, p.icon)))
   }
-  assert.deepEqual(manifest.services.uses, { triage: 1, reviewer: 1 })
+  assert.deepEqual(manifest.services.uses, { triage: 1 }, 'no reviewer: the conversation opens in our own window')
+  // One copy of the window per view, and the plugin knows guests (threadlogic.js gives a read guest no write controls).
+  assert.deepEqual(manifest.overlays, { perView: true })
+  assert.deepEqual(manifest.guests, { aware: true })
   assert.deepEqual(manifest.services.provides, { 'inbox-feed': 2 })
   assert.equal(manifest.contributes.cli[0].name, 'chat')
   assert.equal(manifest.contributes.cli[0].stdin, undefined, 'no subcommand reads stdin')
@@ -129,5 +132,24 @@ test('example data only: test data and docs use acme, example.com and the Exampl
     for (const [, domain] of src.matchAll(/[A-Za-z0-9._%+-]+@([A-Za-z0-9.-]+\.[a-z]{2,})/g)) {
       assert.ok(/(^|\.)example\.(com|org)$|\.example$|^x\.org$/.test(domain) || ['gmail.com', 'googlemail.com'].includes(domain), `${path.relative(ROOT, f)}: an address at ${domain}`)
     }
+  }
+})
+
+test('the conversation window loads the vendored kit and draws through it, never innerHTML', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'panels/thread.html'), 'utf8')
+  for (const ref of ['../vendor/cc-kit/dist/cc-kit.css', '/__sdk/panel.js', '../vendor/cc-kit/dist/cc-kit.js', 'threadlogic.js', 'thread.js']) assert.ok(html.includes(`"${ref}"`), ref)
+  for (const f of ['vendor/cc-kit/dist/cc-kit.css', 'vendor/cc-kit/dist/cc-kit.js', 'panels/threadlogic.js', 'panels/thread.js']) assert.ok(fs.existsSync(path.join(ROOT, f)), f)
+  assert.ok(!/<script>/.test(html), 'no inline script')
+  const js = noComments(fs.readFileSync(path.join(ROOT, 'panels/thread.js'), 'utf8'))
+  assert.ok(!/innerHTML|outerHTML|insertAdjacentHTML/.test(js), 'the html goes to the kit renderer')
+  assert.match(js, /start: 'end'/, 'opened at the newest message')
+  // The page's own Discuss and New session went: Discuss is the toolbar's, nothing posts a result.
+  assert.ok(!/result:|newSession/.test(js))
+})
+
+test('no Reviewer code is left: no reviewer service, annotate, prepare, fail or cancel', () => {
+  for (const f of ['dist/host.js', 'panels/thread.js', 'panels/threadlogic.js']) {
+    const src = noComments(fs.readFileSync(path.join(ROOT, f), 'utf8'))
+    assert.ok(!/reviewer|annotate|FALLBACK_REVIEWER_ID|failView|cancelView/i.test(src), f)
   }
 })
