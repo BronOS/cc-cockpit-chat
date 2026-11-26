@@ -22,5 +22,5 @@ test('the vendored kit matches its SHA256SUMS', () => {
     const got = crypto.createHash('sha256').update(fs.readFileSync(path.join(KIT, file))).digest('hex')
     assert.equal(got, sum, file)
   }
-  assert.equal(fs.readFileSync(path.join(KIT, 'VERSION'), 'utf8').trim(), '0.1.3')
+  assert.equal(fs.readFileSync(path.join(KIT, 'VERSION'), 'utf8').trim(), '0.1.4')
 })
