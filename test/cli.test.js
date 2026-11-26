@@ -34,7 +34,7 @@ test('before a sign-in: the first thing missing', async () => {
 })
 
 test('status signed in: user id, scopes, marks, notes and space errors', () => {
-  const st = { ...base, client: { id: '1234…', source: 'pasted' }, signedIn: true, ready: true, account: 'me@example.com', me: 'users/1001', meChecked: false, missing: ['directory'], lastPoll: NOW - 60000, pollMinutes: 2, backoffMinutes: 0, counts: [{ id: 'mentions', title: 'Mentions', total: 1 }], triage: 'on', annotate: 'reviewer', markReadOnOpen: false, notes: ['a note'], spaceErrors: [{ space: 'spaces/AAA', message: 'boom' }] }
+  const st = { ...base, client: { id: '1234…', source: 'pasted' }, signedIn: true, ready: true, account: 'me@example.com', me: 'users/1001', meChecked: false, missing: ['directory'], lastPoll: NOW - 60000, pollMinutes: 2, backoffMinutes: 0, counts: [{ id: 'mentions', title: 'Mentions', total: 1 }], triage: 'on', view: 'the conversation window', markReadOnOpen: false, notes: ['a note'], spaceErrors: [{ space: 'spaces/AAA', message: 'boom' }] }
   const t = statusText(st, NOW)
   assert.match(t, /user id +users\/1001 \(from the sign-in/)
   assert.match(t, /scopes +missing directory\.readonly/)

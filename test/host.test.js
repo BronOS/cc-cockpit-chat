@@ -1,7 +1,7 @@
 'use strict'
 // The host end to end with a fake ctx, a fake Google sign-in and a fake Google: setup, sign-in, the
-// account check, polling, triage, the marks (optimistic, rollback, mark read on open), the reviewer
-// and its fallbacks, the CLI, and the rule that no token or secret ever reaches a panel message, a
+// account check, polling, triage, the marks (optimistic, rollback, mark read on open), the
+// conversation window (the kit's makePage, per-view copies, an older app), the CLI, and the rule that no token or secret ever reaches a panel message, a
 // log line or the CLI output.
 const test = require('node:test')
 const assert = require('node:assert/strict')
@@ -9,7 +9,7 @@ const { rowView } = require('../panels/rowlogic')
 const host = require('../dist/host')
 const { refreshKey } = require('../dist/lib/auth')
 const T = require('../dist/lib/time')
-const { fakeGoogle, fakeOAuth, fakeCtx, fakeTriage, fakeReviewer, tokens, fixture, json, ago, NOW, U, S, CLIENT_ID, CLIENT_SECRET } = require('./fakes')
+const { fakeGoogle, fakeOAuth, fakeCtx, fakeTriage, tokens, fixture, json, ago, NOW, U, S, CLIENT_ID, CLIENT_SECRET } = require('./fakes')
 
 const CLIENT_FILE = JSON.stringify(fixture('client_secret.json'))
 
@@ -21,9 +21,10 @@ function boot(opts = {}) {
     project: opts.project === undefined ? { alertBots: ['Grafana'] } : opts.project,
     oauth,
     triage: opts.triage === undefined ? fakeTriage() : opts.triage,
-    reviewer: opts.reviewer,
     sessions: opts.sessions,
-    overlayAnswer: opts.overlayAnswer,
+    connect: opts.connect,
+    oldOverlay: opts.oldOverlay,
+    overlayRefuse: opts.overlayRefuse,
     buttons: !opts.noButtons,
     storage: opts.storage,
     secrets: opts.secrets,
@@ -66,6 +67,13 @@ const lane = (st, id) => st.lanes.find((l) => l.id === id)
 const row = (st, id) => st.lanes.flatMap((l) => l.rows).find((r) => r.id === id)
 const tab = (tabId, status, extra = {}) => ({ tabId, status, cwd: `/p/${tabId}`, notes: [], files: [], ...extra })
 const T1 = `${S.team}/threads/T1`
+/** The kit messages one copy of a window got, and the last conversation state among them. */
+const kitTo = (o, copy = 'c-owner') => o.to(copy).filter((m) => m && typeof m.type === 'string' && m.type.startsWith('cc-kit.'))
+const stateOf = (o, copy) => {
+  const s = kitTo(o, copy).filter((m) => m.type === 'cc-kit.state').pop()
+  return s ? s.state : null
+}
+const lastKit = (o, copy) => kitTo(o, copy).pop()
 const T3 = `${S.team}/threads/T3`
 
 /** Every string the plugin let out: panel posts, headers, logs. */
@@ -299,176 +307,215 @@ test('ccc chat read on an alert row: every space of the group moved to its newes
   await h.stop()
 })
 
-test('open: the reviewer gets clean HTML with the picture, the aside, no url; mark read on open follows', async () => {
-  const reviewer = fakeReviewer()
-  const { ctx, h, google } = await signedIn({ reviewer, sessions: [tab('t1', 'waiting', { active: true })], project: { markReadOnOpen: true } })
+test('open: the window gets clean HTML with the picture, the details, no url; notes key; mark read on open follows', async () => {
+  const { ctx, h, google } = await signedIn({ sessions: [tab('t1', 'waiting', { active: true })], project: { markReadOnOpen: true } })
   await ctx.sendPanel({ type: 'open', id: S.dm })
   await settle({ h })
-  const a = reviewer.calls[0]
-  assert.equal(a.title, 'Ann Example')
-  assert.equal(a.key, `chat:${S.dm}`)
-  assert.equal(a.url, undefined, 'no link to Chat (answer 2)')
-  assert.match(a.html, /<img data-asset="[a-z0-9]+" alt="deploy.png"/)
-  assert.equal(a.assets.length, 1)
-  assert.match(a.assets[0].dataUrl, /^data:image\/png;base64,/)
-  assert.match(a.aside, /Direct message/)
+  const o = ctx.overlays[0]
+  assert.equal(o.spec.kind, 'html')
+  assert.equal(o.spec.file, 'panels/thread.html')
+  assert.equal(o.spec.ready, 'manual')
+  assert.equal(o.spec.title, 'Ann Example')
+  assert.deepEqual(o.spec.notes, { key: `chat:${S.dm}` }, 'the notes key the Reviewer used')
+  assert.deepEqual(o.spec.type, { name: 'inbox-item', data: { source: 'bronos.chat', id: S.dm } })
+  assert.equal(o.spec.url, undefined, 'no link to Chat (answer 2)')
+  const st = stateOf(o)
+  assert.equal(st.title, 'Ann Example')
+  assert.match(st.html, /<img data-asset="[a-z0-9]+" alt="deploy.png"/)
+  const ids = Object.keys(st.assets)
+  assert.equal(ids.length, 1)
+  assert.match(st.html, new RegExp(`data-asset="${ids[0]}"`))
+  assert.match(st.assets[ids[0]], /^data:image\/png;base64,/)
+  assert.match(st.details, /Direct message/)
+  assert.match(st.about, /^About: Ann Example/)
   assert.ok(google.calls.some((c) => c.path === '/v1/media/RES-A1'))
   assert.deepEqual(google.writes.map((w) => w.space), [S.dm], 'markReadOnOpen')
   assert.equal(row(ctx.lastState(), S.dm).unread, false)
+  assert.equal(o.closed, false, 'the window stays until the person closes it')
   await h.stop()
 })
 
 // Real-work feedback 8: the overlay came only after the conversation was read.
-test('open with a reviewer that has prepare: the overlay is up before anything is read, then filled', async () => {
-  const order = []
-  const reviewer = fakeReviewer()
-  reviewer.prepare = async (spec) => (order.push(['prepare', spec, reads()]), { opened: true })
-  reviewer.cancel = async (spec) => (order.push(['cancel', spec.key]), { closed: false })
-  const annotate = reviewer.annotate
-  reviewer.annotate = async (a) => (order.push(['annotate', a.key]), annotate(a))
-  const { ctx, h, google } = await signedIn({ reviewer, sessions: [tab('t1', 'waiting', { active: true })] })
+test('open: the window is up before anything is read, with the loading state, then filled', async () => {
+  const { ctx, h, google } = await signedIn()
   const reads = () => google.calls.filter((c) => /messages|media/.test(c.path)).length
   const before = reads()
+  let readsAtStart = -1
+  const start = ctx.overlay.start
+  ctx.overlay.start = (spec) => ((readsAtStart = reads()), start(spec))
   await ctx.sendPanel({ type: 'open', id: S.dm })
   await settle({ h })
-  assert.deepEqual(order[0], ['prepare', { key: `chat:${S.dm}`, title: 'Ann Example', type: { name: 'inbox-item', data: { source: 'bronos.chat', id: S.dm } } }, before])
-  assert.ok(reads() > before, 'the open read the conversation, after prepare')
-  assert.deepEqual(order.slice(1), [['annotate', `chat:${S.dm}`], ['cancel', `chat:${S.dm}`]])
+  assert.equal(readsAtStart, before, 'the window is up before anything is read')
+  assert.ok(reads() > before)
+  assert.deepEqual(kitTo(ctx.overlays[0]).map((m) => m.type), ['cc-kit.init', 'cc-kit.loading', 'cc-kit.state'])
+  assert.equal(kitTo(ctx.overlays[0])[0].access, 'owner')
   await h.stop()
 })
 
-test('open with prepare: an open that fails cancels the loading overlay', async () => {
-  const calls = []
-  const reviewer = {
-    prepare: async (spec) => (calls.push(['prepare', spec.key]), { opened: true }),
-    cancel: async (spec) => (calls.push(['cancel', spec.key]), { closed: true }),
-    annotate: async () => {
-      throw new Error('reviewer: the review overlay did not open: overlay: at most 3 open')
-    },
-  }
-  const { ctx, h } = await signedIn({ reviewer, sessions: [tab('t1', 'waiting', { active: true })] })
-  await ctx.sendPanel({ type: 'open', id: S.dm })
-  await settle({ h })
-  assert.deepEqual(calls, [['prepare', `chat:${S.dm}`], ['cancel', `chat:${S.dm}`]])
-  await h.stop()
-})
-
-/**
- * A reviewer with prepare, cancel, fail and features (cc-cockpit 0.13.2): records the calls in order and
- * fills like the fake one. `features` without 'fail' plays an older app.
- */
-function failingReviewer(features = ['prepare', 'fail']) {
-  const r = fakeReviewer()
-  r.order = []
-  const annotate = r.annotate
-  r.prepare = async (spec) => (r.order.push(['prepare', spec.key]), { opened: true })
-  r.cancel = async (spec) => (r.order.push(['cancel', spec.key]), { closed: true })
-  r.fail = async (spec) => (r.order.push(['fail', spec]), { failed: true })
-  r.features = async () => features
-  r.annotate = async (a) => (r.order.push(['annotate', a.key]), annotate(a))
-  return r
-}
-
-// A network outage made the overlay flash open and shut with no reason: the loader was cancelled
-// and the error went only to this panel's notice.
-test('open with prepare: a read that fails turns the loader into the error page with Try again, not a cancel', async () => {
-  const reviewer = failingReviewer()
+// A network outage made the overlay flash open and shut with no reason: the error went only to this
+// panel's notice. Now the window shows it, with the owner's Try again.
+test('open: a read that fails shows its error with Try again in the window, which stays; Try again reads again', async () => {
   let down = false
   const routes = (u) => {
     if (down && u.pathname === `/v1/${S.dm}/messages`) throw new TypeError('fetch failed')
     return null
   }
-  const { ctx, h, google } = await signedIn({ reviewer, google: { routes }, sessions: [tab('t1', 'waiting', { active: true })], project: { markReadOnOpen: true } })
+  const { ctx, h, google } = await signedIn({ google: { routes }, project: { alertBots: ['Grafana'], markReadOnOpen: true } })
   down = true
   await ctx.sendPanel({ type: 'open', id: S.dm })
   await settle({ h })
-  const key = `chat:${S.dm}`
-  assert.deepEqual(reviewer.order, [['prepare', key], ['fail', { key, message: "Can't reach Google Chat: cannot reach chat.googleapis.com: fetch failed", retry: true }]])
-  assert.equal(reviewer.calls.length, 0, 'nothing annotated')
+  const o = ctx.overlays[0]
+  assert.deepEqual(lastKit(o), { type: 'cc-kit.failed', message: "Can't reach Google Chat: cannot reach chat.googleapis.com: fetch failed", retry: true })
+  assert.equal(o.closed, false, 'the error stays on screen')
   assert.deepEqual(google.writes, [], 'never shown, so never marked read')
-  // The panel notice and the log, as before.
   assert.equal(h.S.notice.kind, 'error')
   assert.match(h.S.notice.text, /cannot reach chat\.googleapis\.com/)
-  // Try again: the reviewer's action event, for our key and our caller only.
-  const fire = (d) => ctx.handles.reviewer.listeners.action.forEach((fn) => fn(d))
-  fire({ key, id: 'retry', caller: 'someone.else' })
-  fire({ key: 'chat:other', id: 'retry', caller: 'bronos.chat' })
+  // A guest's copy gets the plain error and no Try again; its retry does nothing.
+  const guest = { view: 'g1', access: 'write', copy: 'c-g' }
+  o.connect(guest)
   await settle({ h })
-  assert.equal(reviewer.order.length, 2, 'not ours: ignored')
+  assert.deepEqual(lastKit(o, 'c-g'), { type: 'cc-kit.failed', message: 'This could not be loaded.', retry: false })
   down = false
-  fire({ key, id: 'retry', caller: 'bronos.chat' })
-  await until(() => reviewer.calls.length === 1)
+  const n = google.calls.length
+  o.send({ type: 'cc-kit.retry' }, guest)
   await settle({ h })
-  // The normal open again: prepare takes the error page back to the loader, the annotate fills it.
-  assert.deepEqual(reviewer.order.slice(2), [['prepare', key], ['annotate', key], ['cancel', key]])
+  assert.equal(google.calls.length, n, 'a guest cannot retry')
+  o.send({ type: 'cc-kit.retry' })
+  await until(() => stateOf(o))
+  await settle({ h })
+  assert.match(stateOf(o).html, /deploy/)
+  assert.ok(stateOf(o, 'c-g'), 'every copy gets the conversation')
+  assert.equal(ctx.overlays.length, 1, 'into the same window')
   await until(() => google.writes.length === 1)
   assert.deepEqual(google.writes.map((w) => w.space), [S.dm], 'shown now: markReadOnOpen')
-  // A second Try again for the same page means nothing now.
-  fire({ key, id: 'retry', caller: 'bronos.chat' })
-  await settle({ h })
-  assert.equal(reviewer.order.length, 5)
   await h.stop()
 })
 
-test('open with prepare: a reviewer without fail (an older app), or one refusing it, cancels the loader on a failed read, as before', async () => {
-  const older = failingReviewer(['prepare'])
-  const refusing = failingReviewer()
-  refusing.fail = async (spec) => (refusing.order.push(['fail', spec.key]), { failed: false })
-  const key = `chat:${S.dm}`
-  for (const [reviewer, order] of [
-    [older, [['prepare', key], ['cancel', key]]],
-    [refusing, [['prepare', key], ['fail', key], ['cancel', key]]],
-  ]) {
-    const routes = (u) => (u.pathname === `/v1/${S.dm}/messages` ? json({ error: { code: 500, message: 'boom' } }, 500) : null)
-    const { ctx, h } = await signedIn({ reviewer, google: { routes } })
-    await ctx.sendPanel({ type: 'open', id: S.dm })
-    await settle({ h })
-    assert.deepEqual(reviewer.order, order)
-    await h.stop()
-  }
+test('mark read only on an owner copy\'s connect', async () => {
+  const { ctx, h, google } = await signedIn({ connect: false, project: { alertBots: ['Grafana'], markReadOnOpen: true } })
+  await ctx.sendPanel({ type: 'open', id: S.dm })
+  await settle({ h })
+  const o = ctx.overlays[0]
+  assert.deepEqual(google.writes, [], 'no copy up yet')
+  o.connect({ view: 'g1', access: 'read', copy: 'c-r' })
+  o.connect({ view: 'g2', access: 'write', copy: 'c-w' })
+  await settle({ h })
+  assert.ok(stateOf(o, 'c-r') && stateOf(o, 'c-w'), 'the guests see it')
+  assert.deepEqual(google.writes, [], 'a guest seeing it marks nothing read')
+  o.connect(o.owner)
+  await until(() => google.writes.length === 1)
+  assert.deepEqual(google.writes.map((w) => w.space), [S.dm])
+  o.connect({ view: 'browser1', access: 'owner', copy: 'c-o2' })
+  await settle({ h })
+  assert.equal(google.writes.length, 1, 'once')
+  await h.stop()
 })
 
 test('markReadOnOpen off: opening marks nothing', async () => {
-  const reviewer = fakeReviewer()
-  const { ctx, h, google } = await signedIn({ reviewer, project: { alertBots: ['Grafana'], markReadOnOpen: false } })
+  const { ctx, h, google } = await signedIn({ project: { alertBots: ['Grafana'], markReadOnOpen: false } })
   await ctx.sendPanel({ type: 'open', id: S.dm })
   await settle({ h })
-  assert.equal(reviewer.calls.length, 1)
+  assert.ok(stateOf(ctx.overlays[0]))
   assert.deepEqual(google.writes, [])
   assert.equal(row(ctx.lastState(), S.dm).unread, true)
   await h.stop()
 })
 
-test('a reviewer that takes text only: the html refused once, then text for the run', async () => {
-  const reviewer = fakeReviewer({ refuseHtml: true })
-  const { ctx, h } = await signedIn({ reviewer })
-  await ctx.sendPanel({ type: 'open', id: T1 })
-  await settle({ h })
-  assert.equal(reviewer.calls.length, 2)
-  assert.match(reviewer.calls[1].text, /Release plan for Friday @you please check/)
-  await ctx.sendPanel({ type: 'open', id: S.random })
-  assert.equal(reviewer.calls.length, 3, 'no html try the second time')
-  assert.match((await ctx.runCli(['status'])).stdout, /text only/)
-  await h.stop()
-})
-
-test('no reviewer: the plugin\'s own reader page, in parts, with only links from the document opened', async () => {
-  const { ctx, h } = await signedIn({ reviewer: null, overlayAnswer: { kind: 'dismissed' } })
+test('on an old app the page opens and Discuss works', async () => {
+  const { ctx, h, google } = await signedIn({ oldOverlay: true, project: { alertBots: ['Grafana'], markReadOnOpen: true } })
   await ctx.sendPanel({ type: 'open', id: S.dm })
+  await settle({ h })
   const o = ctx.overlays[0]
   assert.equal(o.spec.file, 'panels/thread.html')
-  assert.equal(o.posts[0].type, 'doc')
-  assert.ok(o.posts.some((p) => p.type === 'html' && /deploy/.test(p.part)))
-  assert.ok(o.posts.some((p) => p.type === 'asset'))
-  o.send({ open: 'https://status.example.com/run/42' })
-  o.send({ open: 'https://evil.example/' })
+  assert.equal(o.spec.notes, undefined, 'no notes on an app without ctx.notes')
+  assert.equal(o.ask, undefined)
+  assert.equal(o.posts[0].type, 'cc-kit.init')
+  assert.equal(o.posts[0].access, 'owner')
+  assert.match(o.posts.find((m) => m.type === 'cc-kit.state').state.html, /deploy/)
+  const d = await o.discuss()
+  assert.match(d.text, /^Conversation: Ann Example\n/)
+  assert.match(d.text, /deploy/)
+  assert.deepEqual(google.writes.map((w) => w.space), [S.dm], 'the one page is the owner\'s')
+  o.send({ type: 'cc-kit.link', url: 'https://status.example.com/run/42' })
+  o.send({ type: 'cc-kit.link', url: 'https://evil.example/' })
   await new Promise((r) => setTimeout(r, 5))
   assert.deepEqual(ctx.external, ['https://status.example.com/run/42'])
   await h.stop()
 })
 
+test('the window: only links from the document open; Discuss and Ask texts are the conversation', async () => {
+  const { ctx, h } = await signedIn()
+  await ctx.sendPanel({ type: 'open', id: S.dm })
+  await settle({ h })
+  const o = ctx.overlays[0]
+  o.send({ type: 'cc-kit.link', url: 'https://status.example.com/run/42' })
+  o.send({ type: 'cc-kit.link', url: 'https://evil.example/' })
+  await new Promise((r) => setTimeout(r, 5))
+  assert.deepEqual(ctx.external, ['https://status.example.com/run/42'])
+  const d = await o.discuss()
+  assert.match(d.text, /deploy/)
+  assert.ok(d.text.length <= 4100)
+  const a = await o.ask()
+  assert.match(a.text, /^Conversation: Ann Example\n/)
+  assert.match(a.text, /deploy/)
+  // The page's own Discuss and New session are gone: a result action does nothing.
+  o.close({ kind: 'value', value: { action: 'discuss' } })
+  await settle({ h })
+  assert.deepEqual(ctx.sent, [])
+  assert.deepEqual(ctx.opened, [])
+  await h.stop()
+})
+
+test('every conversation gets Discuss and Ask, alerts too; an alert group gets no type', async () => {
+  const { ctx, h } = await signedIn()
+  const alert = ctx.lastState().lanes.flatMap((l) => l.rows).find((r) => r.kind === 'alert')
+  assert.ok(alert, 'the fixture has an alert group')
+  await ctx.sendPanel({ type: 'open', id: alert.id })
+  await settle({ h })
+  const o = ctx.overlays[0]
+  assert.equal(o.spec.type, undefined)
+  assert.match(o.spec.notes.key, /^chat:alert:[0-9a-f]{16}$/)
+  assert.equal(typeof o.discuss, 'function')
+  assert.equal(typeof o.ask, 'function')
+  assert.ok((await o.discuss()).text.length > 0)
+  await h.stop()
+})
+
+test('a second open of a conversation focuses its window and reads it again', async () => {
+  const { ctx, h, google } = await signedIn()
+  await ctx.sendPanel({ type: 'open', id: S.dm })
+  await settle({ h })
+  const reads = () => google.calls.filter((c) => c.path === `/v1/${S.dm}/messages`).length
+  const n = reads()
+  await ctx.sendPanel({ type: 'open', id: S.dm })
+  await settle({ h })
+  assert.equal(ctx.overlays.length, 1)
+  assert.equal(ctx.overlays[0].focused, 1)
+  assert.equal(reads(), n + 1)
+  assert.ok(kitTo(ctx.overlays[0]).some((m) => m.type === 'cc-kit.loading'))
+  // Closed, the next open is a new window.
+  ctx.overlays[0].close()
+  await settle({ h })
+  await ctx.sendPanel({ type: 'open', id: S.dm })
+  await settle({ h })
+  assert.equal(ctx.overlays.length, 2)
+  await h.stop()
+})
+
+test('the app refusing the window: the notice says why, nothing is read or marked', async () => {
+  const { ctx, h, google } = await signedIn({ overlayRefuse: 'overlay: at most 3 open', project: { alertBots: ['Grafana'], markReadOnOpen: true } })
+  const n = google.calls.length
+  await ctx.sendPanel({ type: 'open', id: S.dm })
+  await settle({ h })
+  assert.equal(h.S.notice.kind, 'error')
+  assert.match(h.S.notice.text, /^Cannot open the conversation: overlay: at most 3 open/)
+  assert.equal(google.calls.filter((c) => /messages/.test(c.path)).length, google.calls.slice(0, n).filter((c) => /messages/.test(c.path)).length)
+  assert.deepEqual(google.writes, [])
+  await h.stop()
+})
+
 test('Discuss: the conversation as text to the active waiting tab; two candidates ask which; New opens a tab', async () => {
-  const one = await signedIn({ reviewer: fakeReviewer(), sessions: [tab('t1', 'waiting', { active: true })] })
+  const one = await signedIn({ sessions: [tab('t1', 'waiting', { active: true })] })
   await one.ctx.sendPanel({ type: 'discuss', id: T1 })
   assert.equal(one.ctx.sent[0].tabId, 't1')
   assert.match(one.ctx.sent[0].text, /^About the Google Chat conversation "Release plan for Friday @you please check" in Acme Team/)
@@ -592,7 +639,7 @@ test('the CLI: status, refresh, list, show; show marks nothing', async () => {
 })
 
 test('no token, refresh token or client secret in any post, header, log, overlay or CLI output', async () => {
-  const { ctx, h, reg } = await signedIn({ reviewer: null })
+  const { ctx, h, reg } = await signedIn()
   await ctx.sendPanel({ type: 'open', id: S.dm })
   await ctx.sendPanel({ type: 'read', id: T1 })
   const outs = []
@@ -606,7 +653,7 @@ test('no token, refresh token or client secret in any post, header, log, overlay
 })
 
 test('requests go only to Chat, People and the token info; the token never in a URL', async () => {
-  const { ctx, h, google } = await signedIn({ reviewer: fakeReviewer() })
+  const { ctx, h, google } = await signedIn()
   await ctx.sendPanel({ type: 'open', id: S.dm })
   await settle({ h })
   const origins = new Set(google.calls.map((c) => c.origin))
@@ -620,11 +667,10 @@ test('requests go only to Chat, People and the token info; the token never in a 
 })
 
 test('opening a thread with markReadOnOpen: its space moves to the thread\'s newest message', async () => {
-  const reviewer = fakeReviewer()
-  const { ctx, h, google } = await signedIn({ reviewer, project: { markReadOnOpen: true } })
+  const { ctx, h, google } = await signedIn({ project: { markReadOnOpen: true } })
   await ctx.sendPanel({ type: 'open', id: T1 })
   await settle({ h })
-  assert.match(reviewer.calls[0].html, /<strong>@you<\/strong>/)
+  assert.match(stateOf(ctx.overlays[0]).html, /<strong>@you<\/strong>/)
   assert.ok(google.calls.some((c) => c.path === '/v1/spaces/TEAM/messages' && /thread\.name/.test(c.url)))
   assert.deepEqual(google.writes, [{ space: S.team, lastReadTime: T.normalise(ago(25)), updateMask: 'lastReadTime' }])
   // Opening a read row marks nothing.
@@ -699,62 +745,22 @@ test('overlay buttons: only for our own items, labels follow state, run = act', 
   await h.stop()
 })
 
-test('overlay buttons: only on overlays we or the reviewer opened, whatever the data names', async () => {
+test('overlay buttons: only on overlays we opened, whatever the data names', async () => {
   const { ctx, h } = await signedIn()
   const provider = ctx.buttonProviders[0].provider
   // `opener` is the app's record of who opened the overlay: another plugin naming our item, a type
-  // data claiming to be ours, the CLI or core get no buttons that act on it.
+  // data claiming to be ours, the CLI, core or a reviewer get no buttons that act on it.
   const by = (opener) => ({ type: { name: 'inbox-item', data: { source: 'bronos.chat', id: S.dm, opener: 'bronos.chat' } }, title: 't', opener })
-  for (const foreign of ['evil.plugin', 'bronos.inbox', 'cli', 'core', '', undefined]) {
+  for (const foreign of ['evil.plugin', 'bronos.inbox', 'cockpit.reviewer', 'cli', 'core', '', undefined]) {
     assert.deepEqual(await provider(by(foreign)), [], `opener ${foreign}`)
   }
   assert.deepEqual(await provider({ type: by('x').type, title: 't' }), [])
-  // Our own reader page and the reviewer we hand the item to (the project's pick) do.
-  assert.equal((await provider(by('bronos.chat'))).length, 1)
-  ctx.services.provider = (name) => (name === 'reviewer' ? 'cockpit.reviewer' : null)
-  assert.equal((await provider(by('cockpit.reviewer'))).length, 1)
-  await h.stop()
-})
-
-test('overlay buttons: the reviewer the project picked, asked at button time; the bundled one only when picked', async () => {
-  const { ctx, h } = await signedIn()
-  const provider = ctx.buttonProviders[0].provider
-  const by = (opener) => ({ type: { name: 'inbox-item', data: { source: 'bronos.chat', id: S.dm, opener: 'bronos.chat' } }, title: 't', opener })
-  let picked = 'other.reviewer'
-  const asked = []
-  ctx.services.provider = (name) => (asked.push(name), name === 'reviewer' ? picked : null)
-  // A replacement reviewer the project picked gets the buttons; the bundled one, not picked, does not.
-  assert.equal((await provider(by('other.reviewer'))).length, 1)
-  assert.deepEqual(await provider(by('cockpit.reviewer')), [])
-  assert.ok(asked.includes('reviewer'))
-  // The pick changes while we run: the next overlay follows it.
-  picked = 'cockpit.reviewer'
-  assert.equal((await provider(by('cockpit.reviewer'))).length, 1)
-  assert.deepEqual(await provider(by('other.reviewer')), [])
-  // No reviewer reachable, or the app refusing the name: no reviewer is trusted, our own page still is.
-  picked = null
-  assert.deepEqual(await provider(by('cockpit.reviewer')), [])
-  ctx.services.provider = () => {
-    throw new Error('plugin bronos.chat does not declare service "reviewer" in services.uses')
-  }
-  assert.deepEqual(await provider(by('cockpit.reviewer')), [])
-  assert.equal((await provider(by('bronos.chat'))).length, 1)
-  await h.stop()
-})
-
-test('overlay buttons: an older app without ctx.services.provider trusts the bundled reviewer only', async () => {
-  const { ctx, h } = await signedIn()
-  const provider = ctx.buttonProviders[0].provider
-  const by = (opener) => ({ type: { name: 'inbox-item', data: { source: 'bronos.chat', id: S.dm, opener: 'bronos.chat' } }, title: 't', opener })
-  delete ctx.services.provider
-  assert.equal((await provider(by('cockpit.reviewer'))).length, 1)
-  assert.deepEqual(await provider(by('other.reviewer')), [])
   assert.equal((await provider(by('bronos.chat'))).length, 1)
   await h.stop()
 })
 
 test('overlay buttons: a ctx without the member still activates and opens a conversation', async () => {
-  const { ctx, h } = await signedIn({ noButtons: true, reviewer: null })
+  const { ctx, h } = await signedIn({ noButtons: true })
   assert.equal(ctx.buttonProviders.length, 0)
   await ctx.sendPanel({ type: 'open', id: S.dm })
   assert.equal(ctx.overlays.length, 1)
@@ -772,57 +778,3 @@ test('overlay buttons: a failed Mark read shows in the notice and throws, not si
   await h.stop()
 })
 
-test('own reader page: the overlay (type, ready manual) starts before the conversation is read; Discuss sends its text', async () => {
-  const b = await signedIn({ reviewer: null, overlayAnswer: { kind: 'dismissed' } })
-  const { ctx, h, google } = b
-  const reads = () => google.calls.filter((c) => /messages|media/.test(c.path)).length
-  const before = reads()
-  let readsAtStart = -1
-  const start = ctx.overlay.start
-  ctx.overlay.start = (spec) => ((readsAtStart = reads()), start(spec))
-  await ctx.sendPanel({ type: 'open', id: S.dm })
-  const o = ctx.overlays[0]
-  assert.equal(o.spec.ready, 'manual')
-  assert.deepEqual(o.spec.type, { name: 'inbox-item', data: { source: 'bronos.chat', id: S.dm } })
-  assert.equal(readsAtStart, before, 'the overlay is up before anything is read')
-  assert.equal(o.posts[0].type, 'doc')
-  const d = await o.discuss()
-  assert.match(d.text, /deploy/)
-  assert.ok(d.text.length <= 4100)
-  await h.stop()
-})
-
-test('own reader page: an open that fails closes the early overlay; an alert group gets no type', async () => {
-  const { ctx, h } = await signedIn({ reviewer: null, google: { fail: { [`messages:${S.dm}`]: 500 } } })
-  let closed = false
-  const start = ctx.overlay.start
-  ctx.overlay.start = (spec) => {
-    const hd = start(spec)
-    return { ...hd, close: () => ((closed = true), hd.close()) }
-  }
-  await ctx.sendPanel({ type: 'open', id: S.dm })
-  await settle({ h })
-  assert.equal(closed, true)
-  const alert = ctx.lastState().lanes.flatMap((l) => l.rows).find((r) => r.kind === 'alert')
-  if (alert) {
-    const n = ctx.overlays.length
-    await ctx.sendPanel({ type: 'open', id: alert.id })
-    await settle({ h })
-    assert.equal(ctx.overlays.slice(n).some((o) => o.spec.type), false)
-  }
-  await h.stop()
-})
-
-test('reviewer: the inbox-item type goes with prepare and annotate; an alert group has none', async () => {
-  const order = []
-  const reviewer = fakeReviewer()
-  reviewer.prepare = async (spec) => (order.push(spec), { opened: true })
-  reviewer.cancel = async () => ({ closed: false })
-  const { ctx, h } = await signedIn({ reviewer, sessions: [tab('t1', 'waiting', { active: true })] })
-  await ctx.sendPanel({ type: 'open', id: S.dm })
-  await settle({ h })
-  const type = { name: 'inbox-item', data: { source: 'bronos.chat', id: S.dm } }
-  assert.deepEqual(order[0].type, type)
-  assert.deepEqual(reviewer.calls[0].type, type)
-  await h.stop()
-})

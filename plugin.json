@@ -1,7 +1,7 @@
 {
   "id": "bronos.chat",
   "name": "Google Chat",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "api": 1,
   "main": "dist/host.js",
   "description": "Your Google Chat in lanes (Mentions, Direct messages, Spaces, Alerts, Recent), sorted by Jev triage, a conversation opened as a clean page to discuss with Claude, Mark read / Mark unread. It changes nothing in Google Chat but your read state.",
@@ -40,20 +40,50 @@
             "description": "Which lanes to show. A hidden lane is never sent to triage. Alerts shows only with alert bots. The Inbox plugin sees the unread conversations of the lanes that are on (Mentions, Direct messages, Spaces, Alerts) and the read ones of the Recent lane (days back and newest count below).",
             "additionalProperties": false,
             "properties": {
-              "mentions": { "type": "boolean", "title": "Mentions (unread, @you by name)", "default": true },
-              "direct": { "type": "boolean", "title": "Direct messages (unread DMs and group chats)", "default": true },
-              "spaces": { "type": "boolean", "title": "Spaces (unread space conversations, @all included)", "default": true },
-              "alerts": { "type": "boolean", "title": "Alerts (unread messages of the alert bots)", "default": true },
-              "recent": { "type": "boolean", "title": "Recent (read conversations of the last days)", "default": true }
+              "mentions": {
+                "type": "boolean",
+                "title": "Mentions (unread, @you by name)",
+                "default": true
+              },
+              "direct": {
+                "type": "boolean",
+                "title": "Direct messages (unread DMs and group chats)",
+                "default": true
+              },
+              "spaces": {
+                "type": "boolean",
+                "title": "Spaces (unread space conversations, @all included)",
+                "default": true
+              },
+              "alerts": {
+                "type": "boolean",
+                "title": "Alerts (unread messages of the alert bots)",
+                "default": true
+              },
+              "recent": {
+                "type": "boolean",
+                "title": "Recent (read conversations of the last days)",
+                "default": true
+              }
             },
-            "default": { "mentions": true, "direct": true, "spaces": true, "alerts": true, "recent": true }
+            "default": {
+              "mentions": true,
+              "direct": true,
+              "spaces": true,
+              "alerts": true,
+              "recent": true
+            }
           },
           "alertBots": {
             "type": "array",
             "title": "Alert bots",
             "description": "Display names of bots (as Chat shows them, e.g. Grafana) whose messages go to the Alerts lane, grouped by alert name. Empty: no Alerts lane.",
             "maxItems": 50,
-            "items": { "type": "string", "title": "Bot name", "maxLength": 100 },
+            "items": {
+              "type": "string",
+              "title": "Bot name",
+              "maxLength": 100
+            },
             "default": []
           },
           "rowsPerLane": {
@@ -123,8 +153,14 @@
             "title": "What triage reads",
             "description": "Full: who wrote, where, and the text of the conversation go to Jev (through Jev triage). Summary: only who, where and whom it addresses, for employers who object to chat text leaving.",
             "oneOf": [
-              { "const": "full", "title": "Full (who, where and the text)" },
-              { "const": "summary", "title": "Summary only (who, where and whom)" }
+              {
+                "const": "full",
+                "title": "Full (who, where and the text)"
+              },
+              {
+                "const": "summary",
+                "title": "Summary only (who, where and whom)"
+              }
             ],
             "default": "full"
           }
@@ -144,8 +180,13 @@
       "inbox-feed": 2
     },
     "uses": {
-      "triage": 1,
-      "reviewer": 1
+      "triage": 1
     }
+  },
+  "overlays": {
+    "perView": true
+  },
+  "guests": {
+    "aware": true
   }
 }

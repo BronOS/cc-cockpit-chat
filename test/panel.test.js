@@ -112,5 +112,7 @@ test('the pages: no inline script, untrusted text never as markup, no link to Ch
   assert.ok(!/chat\.google\.com|'browser'/.test(main))
   const reader = fs.readFileSync(path.join(ROOT, 'panels/thread.js'), 'utf8')
   assert.ok(!/'browser'/.test(reader))
-  assert.match(reader, /function clean\(root\)/, 'the reader cleans the host html again')
+  // The host html is sanitized again by the vendored kit's renderer, never put in as markup by the page.
+  assert.match(reader, /ccKit\.renderDocument\(/, 'the reader cleans the host html again (the kit renderer)')
+  assert.ok(!/innerHTML|insertAdjacentHTML|outerHTML|document\.write/.test(reader))
 })

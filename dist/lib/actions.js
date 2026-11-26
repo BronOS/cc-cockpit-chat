@@ -1,6 +1,6 @@
 'use strict'
 // Small decisions behind the row actions, kept pure for the suites: which Claude tab Discuss
-// goes to and whether the reviewer lacks `annotate`. (From bronos.gmail as is.)
+// goes to. (From bronos.gmail as is.)
 
 /**
  * The tab for Discuss (as bronos.jira): the one the person is looking at
@@ -32,14 +32,4 @@ function tabLabel(s) {
   return s.tabId
 }
 
-/**
- * Whether a reviewer call failed because the installed reviewer has no `annotate` (cc-cockpit
- * before 0.8.0). The app's message is `service "reviewer" (plugin P) has no method "annotate"`
- * (`ccc guide api`); anything else is a real failure of annotate.
- */
-function isMissingAnnotate(err) {
-  const m = err && err.message ? err.message : String(err || '')
-  return /has no method "annotate"/.test(m)
-}
-
-module.exports = { pickTab, tabLabel, isMissingAnnotate }
+module.exports = { pickTab, tabLabel }

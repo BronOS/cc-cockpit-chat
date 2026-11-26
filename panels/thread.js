@@ -1,82 +1,88 @@
+/* global document, ccKit, ccPanel, threadLogic */
 'use strict'
-// The reader page. The host posts `{ type: 'doc', title, parts, assets }`, then the html in `parts`
-// messages `{ type: 'html', i, part }` (a page message has a size limit), then one
-// `{ type: 'asset', id, dataUrl }` per picture. A button answers `{ result: { action } }`, which
-// closes the overlay and lets the host act; Esc closes it with no action. A link click is posted as
-// `{ open: href }` (the host opens http(s) in the system browser with ctx.openExternal).
-//
-// The html is the host's own, built from the messages by dist/lib/format.js and dist/lib/document.js
-// (fixed markup, every text escaped; a bot card's HTML through dist/lib/sanitize.js); the page still keeps only the tags and attributes that builder writes (a
-// second line of defence; the page CSP runs no inline script either), and an image only ever gets a
-// data: URL of a picture. (From bronos.gmail's thread.js.)
+// The conversation window (Chat 0.4.0), on the cc-cockpit overlay kit (vendor/cc-kit). The host's makePage sends
+// this copy its access and side tab (init), then the loading state, the conversation or the read's error:
+// state { title, html, details, assets, about }, with html and details built by the host (dist/lib/document.js,
+// fixed markup, every text escaped, a bot card's HTML through dist/lib/sanitize.js) and sanitized again by the
+// kit's renderer, pictures as data: URLs by asset id. What this copy shows follows threadlogic.js. Notes, the
+// note for Claude and Ask are the app's (ccPanel.notes / ccPanel.ask, undefined on an older app); Discuss with
+// Claude is the toolbar's. A link click goes to the host (makePage opens only links of the document). No link to
+// Chat (design).
+const main = document.getElementById('main')
+const side = document.getElementById('side')
+let mounted = []
+let init = { access: 'read', tab: 'details', features: ccKit.features() }
 
-const TAGS = new Set(['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'P', 'BR', 'HR', 'UL', 'OL', 'LI', 'PRE', 'CODE', 'BLOCKQUOTE', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'A', 'IMG', 'STRONG', 'EM', 'S', 'U', 'SUB', 'SUP', 'SPAN', 'DIV', 'DETAILS', 'SUMMARY', 'FIGURE', 'FIGCAPTION', 'DL', 'DT', 'DD'])
-const ATTRS = new Set(['class', 'colspan', 'rowspan', 'alt', 'title', 'data-asset', 'href'])
-const IMAGE_URL = /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/
-
-let doc = null
-let parts = []
-const assets = new Map()
-
-function clean(root) {
-  for (const n of [...root.querySelectorAll('*')]) {
-    if (!TAGS.has(n.tagName)) {
-      n.replaceWith(document.createTextNode(n.textContent || ''))
-      continue
-    }
-    for (const a of [...n.attributes]) {
-      if (!ATTRS.has(a.name) || (a.name === 'href' && n.tagName !== 'A')) n.removeAttribute(a.name)
-    }
-    if (n.tagName === 'A' && !/^(https?:|mailto:)/i.test(n.getAttribute('href') || '')) n.removeAttribute('href')
-  }
-}
-
-function showAsset(id) {
-  const url = assets.get(id)
-  if (!url) return
-  for (const img of document.querySelectorAll('img[data-asset]')) if (img.dataset.asset === id) img.src = url
-}
-
-// ready: 'manual' on the overlay: the app's loader stays until the page says it has drawn, so it
-// is told once, after the first render put the conversation in the DOM (not at load).
+// ready: 'manual' on the overlay: the app's loader stays until the page has drawn the conversation (or its error).
 let drawn = false
-
-function render() {
-  const t = document.createElement('template')
-  t.innerHTML = parts.join('')
-  clean(t.content)
-  document.getElementById('doc').replaceChildren(t.content)
-  for (const id of assets.keys()) showAsset(id)
-  if (!drawn) {
-    drawn = true
-    if (typeof ccPanel.ready === 'function') ccPanel.ready()
-  }
+function drew() {
+  if (drawn) return
+  drawn = true
+  if (typeof ccPanel.ready === 'function') ccPanel.ready()
 }
 
-ccPanel.onMessage((m) => {
-  if (!m || typeof m !== 'object') return
-  if (m.type === 'doc') {
-    doc = m
-    // Filled, not sparse: every() skips holes, so a sparse array drew (and said ready) after part 0.
-    parts = new Array(Math.max(0, Number(m.parts) || 0)).fill(null)
-    document.title = String(m.title || 'Google Chat')
-    if (!parts.length) render()
-  } else if (m.type === 'html' && doc && Number.isInteger(m.i) && m.i >= 0 && m.i < parts.length && typeof m.part === 'string') {
-    parts[m.i] = m.part
-    if (parts.every((p) => typeof p === 'string')) render()
-  } else if (m.type === 'asset' && typeof m.id === 'string' && typeof m.dataUrl === 'string' && IMAGE_URL.test(m.dataUrl)) {
-    assets.set(m.id, m.dataUrl)
-    showAsset(m.id)
-  }
-})
-
-document.getElementById('doc').addEventListener('click', (ev) => {
-  const a = ev.target.closest && ev.target.closest('a[href]')
-  if (!a) return
-  ev.preventDefault()
-  ccPanel.post({ open: a.href })
-})
-
-for (const [id, action] of [['discuss', 'discuss'], ['new', 'newSession']]) {
-  document.getElementById(id).addEventListener('click', () => ccPanel.post({ result: { action } }))
+function reset() {
+  for (const m of mounted) m.destroy()
+  mounted = []
+  main.replaceChildren()
+  side.replaceChildren()
 }
+
+function draw(s) {
+  reset()
+  if (!s || typeof s !== 'object' || typeof s.html !== 'string') return
+  const parts = threadLogic.partsFor(init)
+  if (typeof s.title === 'string' && s.title) document.title = s.title
+  const assets = s.assets && typeof s.assets === 'object' ? s.assets : {}
+  const asset = (id) => (Object.prototype.hasOwnProperty.call(assets, id) && typeof assets[id] === 'string' ? assets[id] : null)
+  // Newest messages last: the window opens at the end.
+  const doc = ccKit.renderDocument(main, { html: s.html }, { start: 'end', assets: asset })
+  mounted.push(doc)
+
+  const details = document.createElement('div')
+  details.className = 'details'
+  if (typeof s.details === 'string' && s.details) mounted.push(ccKit.renderDocument(details, { html: s.details }, { assets: asset }))
+  let notes = null
+  if (parts.notes) {
+    notes = ccKit.mountNotes(details, { canWrite: parts.canWrite, rendered: doc })
+    mounted.push(notes)
+    if (parts.globalNote) mounted.push(ccKit.mountGlobalNote(details, { canWrite: parts.canWrite }))
+  }
+  const tabs = [{ id: 'details', label: 'Details', panel: details }]
+  let ask = null
+  if (parts.ask) {
+    const pane = document.createElement('div')
+    ask = ccKit.mountAsk(pane, { about: typeof s.about === 'string' ? s.about : '', canContinue: parts.askContinue })
+    mounted.push(ask)
+    if (ask.el) tabs.push({ id: 'ask', label: 'Ask', panel: pane })
+    else ask = null
+  }
+  mounted.push(ccKit.mountSideTabs(side, { tabs, selected: threadLogic.firstTab(parts, init.tab) }))
+
+  const actions = []
+  for (const id of parts.actions) {
+    if (id === 'note' && notes && notes.el) actions.push({ id, label: 'Note', run: (sel) => notes.compose(sel) })
+    if (id === 'ask' && ask) actions.push({ id, label: 'Ask about this', run: (sel) => (ask.setQuote(sel.text), ask.focus()) })
+  }
+  if (actions.length) mounted.push(ccKit.mountSelectionMenu(doc, { actions }))
+  drew()
+}
+
+ccKit.connect({
+  init(info) {
+    init = info
+  },
+  loading() {
+    reset()
+    const p = document.createElement('p')
+    p.className = 'muted'
+    p.textContent = 'Loading…'
+    main.appendChild(p)
+  },
+  failed(f) {
+    reset()
+    mounted.push(ccKit.mountError(main, { message: f.message, retry: f.retry }))
+    drew()
+  },
+  state: draw,
+})

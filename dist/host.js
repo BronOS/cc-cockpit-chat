@@ -31,7 +31,8 @@ const { applyMark, NO_TARGET_TEXT } = require('./lib/readstate')
 const { conversationDocument, pictureParts } = require('./lib/document')
 const { readableText, discussPrompt } = require('./lib/readable')
 const { selectImages, gatherImages, imageCache, MAX_IMAGE_BYTES, WAIT_MS } = require('./lib/images')
-const { pickTab, isMissingAnnotate } = require('./lib/actions')
+const { pickTab } = require('./lib/actions')
+const { makePage } = require('../vendor/cc-kit/host/shared-page')
 const { headerSpec } = require('./lib/header')
 const { STEPS, linkUrl } = require('./lib/setup')
 const { runCli } = require('./lib/cli')
@@ -39,7 +40,6 @@ const { jsonFile } = require('./lib/store')
 const { LANE_IDS } = require('./lib/lanes')
 const feed = require('./lib/feed')
 const { hashOf, sha, oneLine, cut, rowId, unique } = require('./lib/util')
-const { decode } = require('./lib/entities')
 const T = require('./lib/time')
 
 const PANEL = 'main'
@@ -51,21 +51,11 @@ const IMAGE_TIMEOUT_MS = 20000
 const BACKOFF_MAX_MINUTES = 30
 const THREAD_PAGE = 100 // the view: a thread, all of it (its newest 100)
 const CHAT_PAGE = 50 // the view: a DM, group chat or flat space, its newest 50
-// The reader page gets the html in parts: a page message is at most 1,040,384 chars of JSON.
-const PAGE_HTML_PART = 400000
-// How long the reviewer's prepare and cancel may take: host-local calls, far under this.
-const REVIEWER_WAIT_MS = 2000
 // ctx.overlay.start gives no "shown" signal: main's refusal (3 open, 10 a minute) rejects the handle's
 // `result` within one host-to-main round trip, while an overlay that opened settles only when it
-// closes. Our reader page counts as up once this long passed without a rejection (the bundled
-// reviewer's prepare and annotate wait the same).
+// closes. A conversation window counts as up once this long passed without a rejection.
 const OVERLAY_SETTLE_MS = 500
-// The reviewer an older app's overlays are trusted from (one without ctx.services.provider, which
-// cannot name the provider a project picked): the bundled one, since a `cockpit.*` id loads only from
-// the app's own bundle. A newer app names the picked `reviewer` instead (reviewerId), so a
-// replacement reviewer gets our item buttons and the bundled one, not picked, does not.
-const FALLBACK_REVIEWER_ID = 'cockpit.reviewer'
-// Most of a conversation's text Discuss with Claude sends from an overlay.
+// Most of a conversation's text Discuss with Claude sends from its window.
 const DISCUSS_MAX = 4000
 // Consumer Google accounts: Chat's API is for Workspace only (design "Workspace only").
 const PERSONAL_DOMAINS = new Set(['gmail.com', 'googlemail.com'])
@@ -90,7 +80,6 @@ function start(ctx, io = {}) {
   const fetchFn = io.fetch || globalThis.fetch
   const now = io.now || Date.now
   const triage = ctx.services.use('triage')
-  const reviewer = ctx.services.use('reviewer')
   const stateFile = jsonFile(ctx.dataDir, 'state.json')
   const namesFile = jsonFile(ctx.dataDir, 'names.json')
   const abort = new AbortController()
@@ -116,8 +105,6 @@ function start(ctx, io = {}) {
     sigs: {}, // row id -> hash of the triage item it was judged on
     triageError: null,
     classifying: Promise.resolve(),
-    annotateMissing: false, // set when a call proved the reviewer has no annotate
-    htmlRejected: null, // the reviewer's message when annotate took text but refused html
     marks: {}, // row id -> { want: 'read'|'unread', state: 'pending'|'done', doneAt }: the optimistic view
     ui: { collapsed: {}, expanded: {} }, // per lane id; `expanded` = Show all pressed
     notice: null, // { text, kind: 'info'|'error' } after an action, until dismissed or replaced
@@ -226,9 +213,6 @@ function start(ctx, io = {}) {
 
   function triageOn() {
     return ctx.services.available('triage')
-  }
-  function annotateOn() {
-    return !S.annotateMissing && ctx.services.available('reviewer')
   }
 
   // ---- polling ----
@@ -675,99 +659,181 @@ function start(ctx, io = {}) {
     return readableText({ title: t.title, where: t.where, messages: t.messages, note: t.note, senderOf: t.senderOf, isUnread: t.isUnread, nameOf: t.nameOf, me: me() })
   }
 
-  /** Close an overlay handle that is not needed; a throw here must not mask the error it runs beside. */
-  function closeQuietly(handle) {
-    try {
-      handle.close?.()
-    } catch {}
-  }
-
   /**
-   * Open: the conversation as clean HTML with its pictures in the reviewer, else as plain text in the
-   * reviewer (a reviewer whose annotate takes text only), else in our own page. The chain, each step
-   * taken once a call proved the one before is not there (as bronos.gmail):
-   *   annotate({ html, assets, aside }) -> rejected (not "no method") -> annotate({ text })
-   *   -> "no method annotate" or no reviewer -> panels/thread.html with the same HTML.
-   * No `url` goes to annotate: there is no "open in Chat" (design, answer 2).
-   * The reviewer's overlay is up before the conversation is read (its prepare, where it has one):
-   * reading the messages, the names and the pictures takes seconds, with nothing on screen meanwhile
-   * (real-work feedback 8). The annotate below fills that overlay; a failed read turns it into the
-   * error page with Try again where the reviewer has `fail` (failView); whatever else happens (an
-   * older reviewer's failed read, our own reader page) closes it in the finally.
-   * `onStarted` (feed act) runs only once something is on screen: the prepared overlay, our reader
-   * page, or (neither: a reviewer without prepare, a prepare that failed or ran past its wait) the
-   * filled view at the end. Called earlier, a failed read reached only this panel's notice while
-   * the person clicked in Inbox, and Inbox ended the item's "back" mark for an open never seen.
+   * Open: the conversation in its own window (panels/thread.html, Chat 0.4.0): the messages as clean
+   * HTML with their pictures, opened at the newest one, and side tabs Details and Ask. Every view gets
+   * its own copy of the page (manifest overlays.perView, guests.aware): the kit's makePage keeps the
+   * conversation and greets each copy with it, by the access the app filled in. Notes, the note for
+   * Claude and Ask are the app's (spec notes: { key }, handle.onAsk); Discuss with Claude is the
+   * toolbar's, with our onDiscuss text. No "open in Chat" (design, answer 2).
+   * The window is up before the conversation is read (reading the messages, the names and the pictures
+   * takes seconds, real-work feedback 8): the page shows the kit's loading state, then the conversation,
+   * or the read's error with Try again (the owner's; it reads again into the same window, which stays).
+   * A second open of a conversation whose window is up focuses it and reads it again.
+   * `onStarted` (feed act) runs only once the window is on screen (the app did not refuse it). Called
+   * earlier, a refused open reached only this panel's notice while the person clicked in Inbox, and
+   * Inbox ended the item's "back" mark for an open never seen.
    */
   async function openConversation(id, onStarted) {
     const shown = () => {
       if (onStarted) onStarted()
     }
-    const pre = await prepareView(id)
-    // Without the reviewer our own reader page is the overlay, so it is up before the conversation is
-    // read (`ready: 'manual'`: its loader stays until the page has drawn the conversation).
-    const early = pre || annotateOn() ? null : startReader(id, (viewKeyOf(id) || {}).title)
-    // Our page counts once main did not refuse it (a refused one fails the open in plainReader).
-    if (pre) shown()
-    else if (early) void early.refusal.then((e) => e || shown())
+    const v = viewKeyOf(id)
+    if (!v) throw new Error('that alert is no longer in the Alerts lane (refresh?)')
+    const open = windows.get(v.key)
+    if (open && !open.ended) {
+      try {
+        open.handle.focus()
+      } catch {}
+      shown()
+      return fill(open)
+    }
+    const w = startWindow(id, v)
+    if (!w) return
+    // start() returns a handle even for an overlay main refuses; the refusal only rejects result.
+    const refused = await w.refusal
+    if (refused) return setNotice(`Cannot open the conversation: ${refused.message}`, 'error')
+    shown()
+    await fill(w)
+  }
+
+  // The conversation windows open now, by notes key (one window per conversation).
+  const windows = new Map()
+
+  /**
+   * The window of a conversation, before it is read; null when start throws (the notice says why).
+   * Its notes key is the row's view key (`chat:<id>`, `chat:alert:<hash>`), the key Chat's
+   * Reviewer overlays used. `notes` goes only to an app with ctx.notes: an older one opens the same page without
+   * notes and Ask, and Discuss still works through onDiscuss.
+   */
+  function startWindow(id, v) {
+    const type = overlayType(id)
+    let handle
     try {
-      await showConversation(id, pre, early, shown)
-    } finally {
-      // A loader turned into the read's error page (failView) stays: it is the person's to close.
-      if (pre && !pre.failed) await cancelView(pre)
-      if (early && !early.used) closeQuietly(early.handle)
+      handle = ctx.overlay.start({
+        kind: 'html',
+        file: 'panels/thread.html',
+        title: cut(oneLine(v.title || ''), 100) || 'Google Chat',
+        size: 'large',
+        ready: 'manual',
+        ...(type ? { type } : {}),
+        ...(typeof ctx.notes === 'function' ? { notes: { key: v.key } } : {}),
+      })
+    } catch (e) {
+      setNotice(`Cannot open the conversation: ${e && e.message ? e.message : e}`, 'error')
+      return null
+    }
+    const views = perViewHandle(handle)
+    const page = makePage(views, { ctx })
+    const w = { id, key: v.key, title: v.title, handle, page, t: null, filling: null, ended: false, owner: false, marked: false, refusal: overlayRefusal(handle) }
+    windows.set(v.key, w)
+    const end = () => {
+      w.ended = true
+      page.dispose()
+      if (windows.get(v.key) === w) windows.delete(v.key)
+    }
+    handle.result.then(end, end)
+    // Every conversation, alerts included (an alert group has no inbox-item type: the toolbar shows
+    // Discuss because this handler is there).
+    if (typeof handle.onDiscuss === 'function') handle.onDiscuss(() => discussText(w))
+    if (typeof handle.onAsk === 'function') handle.onAsk(() => askText(w))
+    // Mark read on open: only once an owner's copy connected, never for a guest's.
+    views.onConnect((from) => {
+      if (!from || from.access !== 'owner') return
+      w.owner = true
+      markWhenSeen(w)
+    })
+    return w
+  }
+
+  /**
+   * The handle as makePage needs it. An app with overlays.perView has onConnect; an older one has one
+   * page, the owner's (a guest gets no page that is not perView), so it gets one copy, `solo`, at once,
+   * and every post is the overlay's one post (the app holds it until the page has loaded).
+   */
+  function perViewHandle(handle) {
+    if (typeof handle.onConnect === 'function') return handle
+    const solo = { view: 'solo', access: 'owner', copy: 'solo' }
+    return {
+      post: (m) => handle.post(m),
+      onMessage: (fn) => handle.onMessage((m) => fn(m, solo)),
+      onConnect: (fn) => {
+        queueMicrotask(() => fn(solo))
+        return () => {}
+      },
     }
   }
 
-  // Conversations whose reviewer loader shows a failed read with Try again (failView): key -> row id.
-  const failedViews = new Map()
-
-  /**
-   * A read that failed after the reviewer's loader was up: the loader shows the error with Try again
-   * (the reviewer's `fail`, cc-cockpit 0.13.2) instead of closing. Cancelling it, as before, made a
-   * network outage flash the overlay open and shut with no reason on screen: the error reached only
-   * this panel's notice, which a click in Inbox never shows. The act contract stays: the loader was on
-   * screen, so the feed's act answered ok at prepare; nothing is marked read (seen() never ran).
-   * True when the reviewer took it; false (an older reviewer without 'fail', the person closed the
-   * loader meanwhile) leaves the cancel to openConversation's finally, as before.
-   */
-  async function failView(pre, id, e) {
+  /** The read's error text: Google Chat unreachable, or why this conversation could not be read. */
+  function readError(e) {
     const msg = oneLine(e && e.message ? e.message : String(e))
     const head = (e && (e.kind === 'network' || e.kind === 'timeout')) || /^cannot reach /i.test(msg) ? "Can't reach Google Chat" : 'Could not load this conversation'
-    try {
-      const features = await within(reviewer.features(), REVIEWER_WAIT_MS)
-      if (!Array.isArray(features) || !features.includes('fail')) return false
-      // Try again only when its click can reach us (the event `action`).
-      const retry = typeof reviewer.on === 'function'
-      const r = await within(reviewer.fail({ key: pre.key, message: cut(`${head}: ${msg}`, 300), retry }), REVIEWER_WAIT_MS)
-      if (!(r && r.failed)) return false
-      if (retry) failedViews.set(pre.key, id)
-      return true
-    } catch (err) {
-      ctx.log.warn(`reviewer.fail: ${err && err.message ? err.message : err}`)
-      return false
-    }
+    return cut(`${head}: ${msg}`, 300)
   }
 
   /**
-   * Try again on an error page of ours (the reviewer's event `action` { key, id: 'retry', caller }):
-   * the normal open again, so the reviewer takes the page back to its loader (prepare), and the
-   * conversation or the error once more fills it. Events reach every consumer: only our own key counts.
+   * Reads the conversation into its window (one read at a time per window). A failed read shows its
+   * error with Try again in the window (it stays: the person closes it) and rejects, so a panel click
+   * and Inbox's act still hear of it.
    */
-  async function onReviewerAction(d) {
-    if (!d || d.caller !== ctx.pluginId || d.id !== 'retry' || typeof d.key !== 'string') return
-    const id = failedViews.get(d.key)
-    if (id === undefined) return
-    failedViews.delete(d.key)
-    try {
-      await openConversation(id)
-    } catch (e) {
-      // As a panel click's open: the log and the notice, beside the error page the retry put up again.
-      ctx.log.warn(`retry open: ${e && e.message ? e.message : e}`)
-      setNotice(e && e.message ? e.message : String(e), 'error')
+  function fill(w) {
+    if (w.filling) return w.filling
+    if (w.t) w.page.loading()
+    w.filling = (async () => {
+      try {
+        const t = await loadConversation(w.id)
+        const view = await conversationView(t, true)
+        if (w.ended) return
+        w.t = t
+        w.page.set(windowState(t, view), { document: view.html + (view.aside || '') })
+        markWhenSeen(w)
+      } catch (e) {
+        if (!w.ended) w.page.fail(readError(e), { retry: () => void fill(w).catch((err) => ctx.log.warn(`retry open: ${err && err.message ? err.message : err}`)) })
+        throw e
+      } finally {
+        w.filling = null
+      }
+    })()
+    return w.filling
+  }
+
+  /** What every copy of the window gets: the conversation, its details and its pictures. */
+  function windowState(t, view) {
+    return {
+      title: t.title,
+      html: view.html,
+      details: view.aside || '',
+      // id -> data: URL, the renderer's assets map (ids are letters and digits: lib/images.js).
+      assets: Object.fromEntries(view.assets.map((a) => [a.id, a.dataUrl])),
+      about: `About: ${cut(oneLine(t.title), 120) || 'this conversation'}`,
     }
   }
-  if (typeof reviewer.on === 'function') reviewer.on('action', (d) => void onReviewerAction(d).catch((e) => ctx.log.warn(`reviewer action: ${e && e.message ? e.message : e}`)))
+
+  /** Mark read on open (markReadOnOpen) once: an owner's copy connected and the conversation is in it. */
+  function markWhenSeen(w) {
+    if (w.marked || !w.owner || !w.t || w.ended) return
+    w.marked = true
+    markOnOpen(w.id)
+  }
+
+  /**
+   * What Discuss with Claude sends: the conversation's latest messages, capped (the end of the text is
+   * the newest); the feed's preview while it is not read yet. The app adds the notes as their own part.
+   */
+  function discussText(w) {
+    if (w.t) {
+      const text = textOf(w.t)
+      return { text: `Conversation: ${w.t.title}\n${text.length > DISCUSS_MAX ? text.slice(-DISCUSS_MAX) : text}` }
+    }
+    const item = feedItemOf(w.id)
+    return { text: cut([`Conversation: ${item ? item.title : w.title || w.id}`, (item && item.preview) || ''].filter(Boolean).join('\n'), DISCUSS_MAX) }
+  }
+
+  /** What Ask is about: the conversation as readable text (the app cuts it past its own limit). */
+  async function askText(w) {
+    if (!w.t && w.filling) await w.filling.catch(() => {})
+    return w.t ? { text: `Conversation: ${w.t.title}\n${textOf(w.t)}` } : null
+  }
 
   /**
    * The `inbox-item` type of a conversation overlay (Inbox's and the buttons' key), or none for an
@@ -780,39 +846,16 @@ function start(ctx, io = {}) {
 
   /**
    * The feed item an `inbox-item` overlay of ours names, or null (the data came from the opener: check it).
-   * Only a conversation still in the feed counts: one that left it is no item Inbox shows, so its
-   * overlay gets no buttons, as `act` refuses it.
+   * Only our own windows count (`opener` is the app's record of who opened it, unlike `data`: another
+   * plugin opening an overlay that names one of our conversations gets none of our item buttons), and
+   * only a conversation still in the feed: one that left it is no item Inbox shows, so its overlay gets
+   * no buttons, as `act` refuses it.
    */
   function ownItem(info) {
-    if (!info || !trustedOpener(info.opener)) return null
+    if (!info || info.opener !== ctx.pluginId) return null
     const d = info.type && info.type.data
     if (!d || typeof d !== 'object' || d.source !== ctx.pluginId || typeof d.id !== 'string') return null
     return feedItemOf(d.id)
-  }
-
-  /**
-   * Whether an overlay's opener may get our item buttons: we (the reader page) or the reviewer we hand
-   * the item to. `opener` is the app's record of who opened it (OverlayInfo), unlike `data`: another
-   * plugin opening an overlay that names one of our conversations gets none of our item buttons.
-   */
-  function trustedOpener(opener) {
-    if (opener === ctx.pluginId) return true
-    const reviewer = reviewerId()
-    return typeof reviewer === 'string' && reviewer !== '' && opener === reviewer
-  }
-
-  /**
-   * The plugin our `reviewer` calls reach right now, asked at button time (the project's pick can
-   * change while we run), or null when none does. An older app without ctx.services.provider: the
-   * bundled reviewer. A throw (not expected: `reviewer` is in our uses) trusts no reviewer.
-   */
-  function reviewerId() {
-    if (typeof ctx.services.provider !== 'function') return FALLBACK_REVIEWER_ID
-    try {
-      return ctx.services.provider('reviewer')
-    } catch {
-      return null
-    }
   }
 
   /**
@@ -833,23 +876,6 @@ function start(ctx, io = {}) {
     return item.actions.filter((a) => a.id !== 'open').map((a) => ({ id: a.id, label: a.label, run: () => run(a.id) }))
   }
 
-  /**
-   * What Discuss with Claude sends for a conversation overlay: its latest messages, capped (the end
-   * of the text is the newest); the feed's preview when the read fails.
-   */
-  async function overlayDiscuss(id) {
-    const item = feedItemOf(id)
-    if (!item) return null
-    try {
-      const t = await loadConversation(id)
-      const text = textOf(t)
-      return { text: `Conversation: ${item.title}\n${text.length > DISCUSS_MAX ? text.slice(-DISCUSS_MAX) : text}` }
-    } catch (e) {
-      ctx.log.warn(`discuss text of ${id}: ${e && e.message ? e.message : e}`)
-      return { text: cut([`Conversation: ${item.title}`, item.preview || ''].filter(Boolean).join('\n'), DISCUSS_MAX) }
-    }
-  }
-
   if (ctx.overlay && typeof ctx.overlay.buttons === 'function') {
     // Dropped by the app when the plugin stops.
     ctx.overlay.buttons('inbox-item', (info) => overlayButtons(info))
@@ -862,15 +888,9 @@ function start(ctx, io = {}) {
     return Promise.race([handle.result.then(() => null, (e) => e || new Error('refused')), wait]).finally(() => clearTimeout(timer))
   }
 
-  /** `p`, or a rejection after `ms`: a service call has no timeout of its own. */
-  function within(p, ms) {
-    let timer
-    return Promise.race([p, new Promise((_, rej) => (timer = setTimeout(() => rej(new Error('the reviewer did not answer in time')), ms)))]).finally(() => clearTimeout(timer))
-  }
-
   /**
-   * The reviewer key and title of a row before it is read, the ones loadConversation and the annotate
-   * give it (`chat:<id>`, `chat:alert:<hash>`), or null.
+   * The window key and title of a row before it is read, the ones loadConversation gives it
+   * (`chat:<id>`, `chat:alert:<hash>`; the notes key), or null.
    */
   function viewKeyOf(id) {
     const which = rowId(id)
@@ -879,165 +899,6 @@ function start(ctx, io = {}) {
     if (!which.alert) return { key: `chat:${id}`, title: (row && row.title) || '' }
     if (!row || row.kind !== 'alert') return null
     return { key: `chat:alert:${sha(row.group.name, 16)}`, title: groupTitle(row.group) }
-  }
-
-  /**
-   * Opens the reviewer's overlay of a row now, with its loader: `{ key }` when it did, else null (no
-   * reviewer with annotate, or one without prepare, which rejects with "has no method": the overlay
-   * then comes with the annotate, as before).
-   */
-  async function prepareView(id) {
-    if (!annotateOn()) return null
-    const v = viewKeyOf(id)
-    if (!v) return null
-    try {
-      // The type goes with prepare: the reviewer fixes an overlay's type when it starts, so the
-      // annotate that fills a prepared overlay cannot add it later (an older reviewer ignores it).
-      const type = overlayType(id)
-      await within(reviewer.prepare({ key: v.key, title: cut(oneLine(v.title), 200) || '(no text)', ...(type ? { type } : {}) }), REVIEWER_WAIT_MS)
-      return { key: v.key }
-    } catch {
-      return null
-    }
-  }
-
-  /** Closes a prepared overlay no annotate filled; a no-op once one did. */
-  async function cancelView(pre) {
-    await within(reviewer.cancel({ key: pre.key }), REVIEWER_WAIT_MS).catch((e) => ctx.log.warn(`reviewer.cancel: ${e && e.message ? e.message : e}`))
-  }
-
-  async function showConversation(id, pre, early, shown = () => {}) {
-    let t
-    try {
-      t = await loadConversation(id)
-    } catch (e) {
-      // The loader shows the failure (and openConversation leaves it); the error still goes on to
-      // the panel's notice and the log, as before.
-      if (pre) pre.failed = await failView(pre, id, e)
-      throw e
-    }
-    // Marked read only once the conversation is on screen: annotate also resolves, with
-    // { opened: false }, when the person closed the loader during the read, and nothing is shown then
-    // (phase-1 review round 4).
-    const seen = () => {
-      shown()
-      markOnOpen(id)
-    }
-    const opened = (r) => !(r && r.opened === false)
-    if (annotateOn()) {
-      const pick = pickTab(await ctx.sessions.list().catch(() => []))
-      const type = overlayType(id)
-      // An older reviewer ignores `type`.
-      const base = { title: cut(oneLine(t.title), 200) || '(no text)', key: t.key, ...(pick.tabId ? { tabId: pick.tabId } : {}), ...(type ? { type } : {}) }
-      let htmlError = null
-      if (!S.htmlRejected) {
-        const v = await conversationView(t, true)
-        try {
-          // Newest messages last: open at the end (reviewer `start`, app 0.9.4; an older one ignores it).
-          const r = await reviewer.annotate({ ...base, start: 'end', html: v.html, ...(v.aside ? { aside: v.aside } : {}), ...(v.assets.length ? { assets: v.assets } : {}) })
-          if (opened(r)) seen()
-          return
-        } catch (e) {
-          if (isMissingAnnotate(e)) noAnnotate()
-          else {
-            htmlError = e && e.message ? e.message : String(e)
-            ctx.log.info(`reviewer refused the html of ${id} (${htmlError}); trying text`)
-          }
-        }
-      }
-      if (!S.annotateMissing) {
-        try {
-          const r = await reviewer.annotate({ ...base, text: cut(textOf(t), 400000) })
-          if (htmlError) {
-            S.htmlRejected = htmlError
-            ctx.log.info('reviewer.annotate takes text only: using text for this run')
-            postState()
-          }
-          if (opened(r)) seen()
-          return
-        } catch (e) {
-          if (!isMissingAnnotate(e)) return setNotice(`The reviewer could not open the conversation: ${e.message}${htmlError && htmlError !== e.message ? ` (html: ${htmlError})` : ''}`, 'error')
-          noAnnotate()
-        }
-      }
-    }
-    // Our own page instead of the reviewer's: its loader goes first (it cannot show this page).
-    if (pre) await cancelView(pre)
-    await plainReader(id, t, await conversationView(t, false), early, shown, seen)
-  }
-
-  function noAnnotate() {
-    S.annotateMissing = true
-    ctx.log.info("reviewer has no annotate (or none is enabled): using the plugin's reader page")
-    postState()
-  }
-
-  /**
-   * Starts the reader page's overlay (before the conversation is read when it can); null when start
-   * throws. `refusal` resolves null once the page is up (OVERLAY_SETTLE_MS without a rejection, or the
-   * person closed it), else main's refusal; `ended` turns true once the overlay ended.
-   */
-  function startReader(id, title) {
-    const type = overlayType(id)
-    try {
-      const handle = ctx.overlay.start({ kind: 'html', file: 'panels/thread.html', title: cut(oneLine(title || ''), 100) || 'Google Chat', size: 'large', ready: 'manual', ...(type ? { type } : {}) })
-      if (type && typeof handle.onDiscuss === 'function') handle.onDiscuss(() => overlayDiscuss(id))
-      const started = { handle, used: false, ended: false, refusal: overlayRefusal(handle) }
-      const end = () => (started.ended = true)
-      handle.result.then(end, end)
-      return started
-    } catch (e) {
-      setNotice(`Cannot open the reader: ${e.message}`, 'error')
-      return null
-    }
-  }
-
-  /**
-   * Without the reviewer's annotate: our own read-only page with Discuss and New session. It gets the
-   * same HTML in parts, then one message per image, so no message passes the page limit. A link click
-   * in the page comes back as `{ open }` and opens only a link this host put into the document.
-   */
-  async function plainReader(id, t, v, early, shown = () => {}, seen = shown) {
-    const started = early || startReader(id, t.title)
-    if (!started) return
-    started.used = true
-    // start() returns a handle even for an overlay main refuses; the refusal only rejects `result`.
-    const refused = await started.refusal
-    if (refused) return setNotice(`Cannot open the reader: ${refused.message}`, 'error')
-    // On screen now; the wait below lasts until the person closes the page (feed act answers here).
-    shown()
-    const handle = started.handle
-    const parts = []
-    for (let i = 0; i < v.html.length; i += PAGE_HTML_PART) parts.push(v.html.slice(i, i + PAGE_HTML_PART))
-    let posted = false
-    try {
-      handle.post({ type: 'doc', title: t.title, parts: parts.length, assets: v.assets.length })
-      parts.forEach((part, i) => handle.post({ type: 'html', i, part }))
-      for (const a of v.assets) handle.post({ type: 'asset', id: a.id, dataUrl: a.dataUrl })
-      posted = true
-    } catch (e) {
-      ctx.log.warn(`posting to the reader: ${e.message}`)
-      // ready: 'manual' means the page never draws, so never says ready, and the loader would stay.
-      setNotice(`Cannot show the conversation: ${e.message}`, 'error')
-      closeQuietly(handle)
-    }
-    // Read only when the conversation reached a page still open: a post after the person closed the
-    // loader is a silent no-op, so they never saw it.
-    if (posted && !started.ended) seen()
-    // The links the page may ask to open: the ones this host put into the document (http(s) only,
-    // normalised by URL as the page's a.href is). The guide's rule for ctx.openExternal: a URL the
-    // host chose, never one taken from the page as is.
-    const links = new Set([...v.html.matchAll(/<a href="([^"]*)"/g)].map((x) => decode(x[1])).filter((u) => /^https?:\/\//i.test(u)))
-    handle.onMessage((m) => {
-      if (m && typeof m.open === 'string' && links.has(m.open)) void openUrl(m.open)
-    })
-    const res = await handle.result.catch((e) => {
-      setNotice(`The reader failed: ${e.message}`, 'error')
-      return null
-    })
-    const action = res && res.kind === 'value' && res.value && typeof res.value === 'object' ? res.value.action : null
-    if (action === 'discuss') await discuss(id)
-    else if (action === 'newSession') await newSession(id)
   }
 
   async function conversationPrompt(id) {
@@ -1129,7 +990,6 @@ function start(ctx, io = {}) {
       notes: S.notes,
       spaceErrors: S.spaceErrors.slice(0, 5),
       triage: { on: tOn, error: tOn ? S.triageError : null },
-      annotate: annotateOn(),
       markReadOnOpen: cfg().markReadOnOpen,
       notice: S.notice,
       choose: S.choose,
@@ -1311,11 +1171,7 @@ function start(ctx, io = {}) {
       markReadOnOpen: cfg().markReadOnOpen,
       counts: S.state && S.state.lastPoll && ready_() ? S.view.lanes.map((l) => ({ id: l.id, title: l.title, total: l.rows.length })) : null,
       triage: triageOn() ? (S.triageError ? `error: ${S.triageError}` : 'on (bronos.jev-triage)') : 'off: install and enable Jev triage (bronos.jev-triage) to sort the lanes',
-      annotate: annotateOn()
-        ? S.htmlRejected
-          ? `reviewer.annotate, text only (its html mode was refused: ${S.htmlRejected})`
-          : 'reviewer.annotate (the conversation as clean HTML with its pictures, notes on it)'
-        : "the plugin's reader page (no reviewer with annotate in this project)",
+      view: typeof ctx.notes === 'function' ? 'the conversation window, with notes, a note for Claude and Ask' : 'the conversation window (notes and Ask need a newer cc-cockpit)',
       error: S.error,
       notes: S.notes,
       spaceErrors: S.spaceErrors,
@@ -1424,18 +1280,14 @@ function start(ctx, io = {}) {
   })
 
   /**
-   * `act(id, 'open')` of the feed: resolves once the open has started (the reviewer's overlay
-   * prepared, or our own reader page up), not when it is over; with neither (a reviewer without
-   * prepare, or a prepare that failed) once the conversation is shown, so a failed read is still the act's
-   * refusal. The rest (reading the conversation, the
-   * annotate, and without the reviewer the wait for our reader page to close) runs on: Inbox gives
-   * every act 10 s, and an open that waited for all that was reported as failed while it was on
-   * screen (design-next §3.4: "a source answering act(id, 'open') by opening first"). A failure
-   * after the start goes to this panel's notice; one before it is the act's refusal.
-   * An open that ends without anything shown (the reviewer refused the conversation, the app refused
-   * our reader page: paths that set the panel's notice and return) is a refusal too, with that
-   * notice's text: resolving there answered ok for nothing on screen, and Inbox ended the item's
-   * "back" mark (phase-1 review round 3). One guard here, not one per early return.
+   * `act(id, 'open')` of the feed: resolves once the conversation's window is on screen (the app did
+   * not refuse it), not when the read is over. The read runs on: Inbox gives every act 10 s, and an
+   * open that waited for it was reported as failed while it was on screen (design-next §3.4: "a source
+   * answering act(id, 'open') by opening first"); a failed read shows in the window itself, with Try
+   * again, and in this panel's notice. An open that ends without anything shown (the app refused the
+   * window: a path that sets the panel's notice and returns) is the act's refusal, with that notice's
+   * text: resolving there answered ok for nothing on screen, and Inbox ended the item's "back" mark
+   * (phase-1 review round 3). One guard here, not one per early return.
    */
   function openStarted(open) {
     return new Promise((resolve, reject) => {
