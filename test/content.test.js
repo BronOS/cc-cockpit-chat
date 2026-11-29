@@ -441,3 +441,10 @@ test('content reads the image cache but never writes it', async () => {
   assert.deepEqual(fs.existsSync(dir) ? fs.readdirSync(dir) : [], [])
   await b.h.stop()
 })
+
+test('refusals that need no state spend none of the limiter\'s starts', async () => {
+  const b = await signedIn()
+  for (let i = 0; i < 40; i++) assert.equal(await b.content('spaces/NOPE'), null)
+  assert.ok(await b.content(S.dm), 'the 30 a minute are still there')
+  await b.h.stop()
+})

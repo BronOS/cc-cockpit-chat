@@ -1377,9 +1377,14 @@ function start(ctx, io = {}) {
 
   async function feedContent(id) {
     if (typeof id !== 'string' || !id || id.length > feed.MAX_ID) return null
-    // The deadline and the limiter come first, and the stored state's load is raced against them: a start
-    // that stalls (a slow disk) then holds one caller for at most the deadline, and every other gets busy
-    // at once, instead of any number of callers each waiting on it.
+    // Refusals that need no stored state come before the limiter, so they spend none of its 30 starts a
+    // minute: an alert group (`alert:<name>`, a panel idea, not a feed item), an id Inbox was never told
+    // (nothing is told before the state is loaded), the setting off, a 429's hold. Then the limiter admits,
+    // the deadline starts, and the stored state's load is raced against it: a start that stalls (a slow
+    // disk) holds one caller for at most the deadline, and every other gets busy at once, instead of any
+    // number of callers each waiting on it.
+    const which = rowId(id)
+    if (!which || which.alert || !shareOn() || !sent.items.has(id) || now() < contentSt.notBefore) return null
     const ac = new AbortController()
     const waitMs = io.contentWaitMs === undefined ? CONTENT_WAIT_MS : io.contentWaitMs
     const deadline = Date.now() + waitMs
@@ -1397,9 +1402,6 @@ function start(ctx, io = {}) {
         if (signal.aborted) return null
         if (S.stopped || !shareOn() || !ready_() || S.backoffMinutes > 0) return null
         if (now() < contentSt.notBefore) return null
-        const which = rowId(id)
-        // An alert group (`alert:<name>`) is a panel idea, not a feed item.
-        if (!which || which.alert) return null
         // The rev is the one Inbox was last told (what it asks about): a view rebuilt since then, before
         // the feed's next event, names a rev Inbox never saw, so it is null until that event goes out.
         const told = sent.items.get(id)
