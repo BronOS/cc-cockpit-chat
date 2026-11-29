@@ -1403,13 +1403,26 @@ function start(ctx, io = {}) {
     const moved = () => S.stopped || !shareOn() || !ready_() || S.gen !== gen
     const self = me()
     let raws
+    let more
     try {
-      raws = (await chat.messages(which.space, { pageSize: CONTENT_CAPS.messages, thread: which.thread || null }, signal)).messages
+      ;({ messages: raws, more } = await chat.messages(which.space, { pageSize: CONTENT_CAPS.messages, thread: which.thread || null }, signal))
     } catch (e) {
       rateLimited(e)
       throw e
     }
     if (moved()) return null
+    // A thread longer than the 20 read: its opening message (what was asked) is not among them, so it is read
+    // too, one oldest-first message, inside this call's slot and deadline (as the poll reads a thread's start
+    // for a reply whose start is out of view). The first part is then the real opening, which the cut keeps.
+    // Its failure only leaves the thread without it.
+    if (which.thread && more && !raws.some((m) => !compactMessage(m).reply)) {
+      const start = await noting(chat.messages(which.space, { pageSize: 1, thread: which.thread, oldest: true }, signal)).then(
+        (r) => r.messages[0],
+        () => null,
+      )
+      if (moved()) return null
+      if (start && !raws.some((m) => m.name === start.name)) raws = [...raws, start]
+    }
     const compact = raws.map(compactMessage)
     const byName = new Map(compact.map((m) => [m.id, m]))
     const mine = (raw) => Boolean(self) && (byName.get(raw.name) || compactMessage(raw)).sender === self
@@ -1427,22 +1440,23 @@ function start(ctx, io = {}) {
     // No words at all (nothing written, only deleted messages) is still an answer, "nothing to read", so the
     // caller makes its line from the title at once; null would mean "not now" and be retried.
     const out = { rev, parts }
-    const images = await contentImages(msgs, signal, deadline)
+    const images = await contentImages(msgs.find((m) => m.name === latestId), signal, deadline)
     if (moved()) return null
     if (images.length) out.images = images
     return out
   }
 
   /**
-   * The newest message's pictures: its uploaded png, jpeg, gif or webp files, at most 4, each at
+   * The pictures of the rev's message (the newest from someone else: what the summary is about; a reply
+   * of the person's after it is not where the screenshot is): its uploaded png, jpeg, gif or webp files, at most 4, each at
    * most 700 KiB, the bytes checked (the type sent is the one the bytes are), from the window's image
    * cache or downloaded until the call's deadline; what is not there by then is left out and the text
    * still goes. The bytes are copied into their own Uint8Array: a small Buffer can be a view on Node's
    * shared pool, and the registry's structuredClone would hand the whole pool to the caller.
    */
-  async function contentImages(msgs, signal, deadline) {
-    const newest = [...msgs].reverse().find((m) => !(m.deleteTime || m.deletionMetadata))
-    const { wanted } = selectImages(newest ? pictureParts(newest) : [], { max: CONTENT_IMAGES })
+  async function contentImages(revMessage, signal, deadline) {
+    const usable = revMessage && !(revMessage.deleteTime || revMessage.deletionMetadata)
+    const { wanted } = selectImages(usable ? pictureParts(revMessage) : [], { max: CONTENT_IMAGES })
     if (!wanted.length) return []
     const r = await gatherImages({
       wanted,

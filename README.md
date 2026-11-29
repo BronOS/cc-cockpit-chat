@@ -126,8 +126,8 @@ need an app with `ctx.overlay.buttons` (0.10).
 
 **Full conversations for other plugins.** The feed also has the optional `content(id)` (feature
 `content`): another plugin that reads the feed, such as an on-device summary that writes the row's line,
-may ask for a conversation's newest 20 messages (oldest first, yours marked, mentions named, deleted
-messages and quoted snapshots left out) and the newest message's pictures (at most 4, png, jpeg, gif or
+may ask for a conversation's newest 20 messages (with a long thread's opening message too; oldest first, yours marked, mentions named, deleted
+messages and quoted snapshots left out) and the pictures of the latest message from someone else (at most 4, png, jpeg, gif or
 webp, at most 700 KiB each, checked to be whole). The setting **Let other plugins read full items** (on by default)
 controls it. Off, `features()` leaves `content` out and the call answers nothing; changing it sends
 Inbox's readers a `sync` so they notice. Every plugin of a window runs in one process, so this is not a
@@ -193,7 +193,7 @@ Settings > This project > Google Chat, or from a tab: `ccc plugin config bronos.
 | `recentPerSpace` | 3 | at most this many of one space in Recent |
 | `pollMinutes` | 2 | only while the project's window is open |
 | `markReadOnOpen` | `false` | opening an unread row marks it read |
-| `shareFullItems` | `true` | "Let other plugins read full items": the Inbox feed's `content` (a conversation's newest 20 messages and the newest message's pictures for a plugin such as an on-device summary); see Inbox |
+| `shareFullItems` | `true` | "Let other plugins read full items": the Inbox feed's `content` (a conversation's newest 20 messages and the latest message's pictures for a plugin such as an on-device summary); see Inbox |
 | `triageText` | `full` | `full` or `summary` (see Privacy) |
 
 ```sh

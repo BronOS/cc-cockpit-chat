@@ -3,7 +3,8 @@
 // plain parts another plugin reads to summarise it. The pure parts; the host (dist/host.js) reads the
 // messages, the names and the pictures, and keeps the limits.
 //
-// - Which messages: the newest 20 of the thread (or of the DM, group chat or flat space), cut at
+// - Which messages: the newest 20 of the thread (or of the DM, group chat or flat space; a longer
+//   thread's opening message is read too, so the first part is what was asked), cut at
 //   the item's rev, the conversation's latest message from someone else as the feed told it. That
 //   message must be among those read (else null: the next poll's item brings the new rev). Messages
 //   from others after it are left out: they are a newer rev the next poll tells, or replies the feed

@@ -185,7 +185,7 @@ function fakeGoogle(opts = {}) {
         list = list.filter((x) => x.thread && x.thread.name === t[1])
       }
       const size = Number(u.searchParams.get('pageSize')) || 25
-      const sorted = newestFirst(list)
+      const sorted = u.searchParams.get('orderBy') === 'createTime asc' ? newestFirst(list).reverse() : newestFirst(list)
       return json({ messages: sorted.slice(0, size), ...(sorted.length > size ? { nextPageToken: 'more' } : {}) })
     }
     if (p === '/v1/spaces/-/messages:search' && method === 'POST') {

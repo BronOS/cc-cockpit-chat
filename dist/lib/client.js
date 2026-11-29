@@ -91,12 +91,13 @@ function createClient(o) {
 
   /**
    * Messages of a space, newest first: `{ messages, more }` (`more`: Chat has older ones). `thread`
-   * limits them to one thread (`filter=thread.name = …`).
+   * limits them to one thread (`filter=thread.name = …`). `oldest`: oldest first instead (`more`: Chat
+   * has newer ones), so `{ pageSize: 1, thread, oldest: true }` is a thread's opening message.
    */
-  async function messages(space, { pageSize = 12, thread = null } = {}, signal) {
+  async function messages(space, { pageSize = 12, thread = null, oldest = false } = {}, signal) {
     const s = spaceName(space)
     if (!s) throw new ChatError('not a space name', { kind: 'unsafe' })
-    const params = { pageSize: String(Math.max(1, Math.min(1000, pageSize))), orderBy: 'createTime desc' }
+    const params = { pageSize: String(Math.max(1, Math.min(1000, pageSize))), orderBy: oldest ? 'createTime asc' : 'createTime desc' }
     if (thread) {
       const t = threadName(thread)
       if (!t || !t.startsWith(`${s}/`)) throw new ChatError('not a thread of that space', { kind: 'unsafe' })

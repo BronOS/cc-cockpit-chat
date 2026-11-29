@@ -302,7 +302,7 @@ test('an Alerts-lane conversation (inside an alert group) is an item: its bot me
   await b.h.stop()
 })
 
-test('pictures: the newest message\'s only (an own reply after it has none: no pictures), at most 4 of one message', async () => {
+test('pictures: the rev\'s message\'s (an own reply after it does not move them), at most 4 of one message', async () => {
   const w = world()
   const d2 = w.messages[S.dm][1]
   d2.attachment = Array.from({ length: 6 }, (_, i) => ({ name: `${S.dm}/messages/D2/attachments/P${i}`, contentName: `p${i}.png`, contentType: 'image/png', source: 'UPLOADED_CONTENT', attachmentDataRef: { resourceName: `RES-P${i}` } }))
@@ -312,7 +312,8 @@ test('pictures: the newest message\'s only (an own reply after it has none: no p
   assert.equal(c.images.length, 4)
   b.google.world.messages[S.dm].push(msg(S.dm, 'D3', { from: U.me, at: ago(5), text: 'On it' }))
   const after = await b.content(S.dm)
-  assert.ok(after.parts.length === 3 && !('images' in after), 'the newest message (the person\'s reply) has no pictures')
+  assert.equal(after.parts.length, 3)
+  assert.equal(after.images.length, 4, 'still the pictures of the rev\'s message, not of the person\'s reply')
   await b.h.stop()
 })
 
@@ -326,5 +327,27 @@ test('a 429 on a picture: the text still comes, and no content read before Retry
   assert.equal(await b.content(S.dm), null)
   assert.equal(b.google.calls.length, n)
   assert.equal(b.h.S.backoffMinutes, 0)
+  await b.h.stop()
+})
+
+test('a thread longer than the 20 read: its opening message is read too (one oldest-first message) and is the first part', async () => {
+  const w = world()
+  // T1 was started by Bob @mentioning the person, so its replies count as new: 23 more of Cat's.
+  for (let i = 2; i <= 24; i++) w.messages[S.team].push(msg(S.team, `T1R${i}`, { from: U.cat, at: ago(25 - i * 0.5), text: `reply ${i}`, thread: 'T1', reply: true }))
+  const b = await signedIn({ google: { world: w } })
+  const item = await itemOf(b, T1)
+  assert.equal(item.rev, `${S.team}/messages/T1R24`)
+  const n = b.google.calls.length
+  const c = await b.content(T1)
+  assert.equal(c.rev, item.rev)
+  assert.match(c.parts[0].text, /^Release plan for Friday/, 'the opening, though it is not among the newest 20')
+  assert.equal(c.parts.length, 21)
+  assert.equal(c.parts[c.parts.length - 1].text, 'reply 24')
+  const reads = messageCalls(b, n).map((x) => new URL(x.url).searchParams)
+  assert.deepEqual(reads.map((p) => [p.get('pageSize'), p.get('orderBy')]), [['20', 'createTime desc'], ['1', 'createTime asc']])
+  // A thread that fits: no second read.
+  const m = b.google.calls.length
+  await b.content(`${S.team}/threads/T2`)
+  assert.equal(messageCalls(b, m).length, 1)
   await b.h.stop()
 })
