@@ -381,17 +381,20 @@ the summariser plugin `bronos.fm` calls it). `content(id)` answers `{ rev, parts
 
 - **Scope**: a conversation the feed lists (a space or a thread id; `alert:<name>` is a panel group, null),
   only for the `rev` the feed last told. The read is `chat.messages(space, { pageSize: 20, thread })`; the
-  rev's message (the row's `conv.latest`, found through `feed.convRowOf`) must be among them and nothing
-  newer may be from someone else (`lib/content.js` `revWindow`), else null and the next poll's `item`
-  brings the new rev. The person's own later replies stay.
+  rev's message (the row's `conv.latest`, found through `feed.convRowOf`) must be among them (`lib/content.js`
+  `revWindow`), else null and the next poll's `item` brings the new rev. Messages from others after it are
+  left out (a newer rev, or plain replies in an unfollowed thread that the feed does not count as new, so
+  that thread keeps its root as the rev); the person's own later replies stay.
 - **Parts** (`conversationParts`): one per message, oldest first: `messageText` (mentions named, cards as
   text), then `Attachments: <names>`; deleted messages and quoted snapshots left out; `from` is
   `senderLabel` (`you`, `Name (bot)`), `self: true` on the person's own. Names nobody gave yet: one People
   lookup within the deadline. Each cut at 2,500, then the oldest after the first dropped whole until
-  50,000; no words at all is null.
+  50,000. No words at all answers `{ rev, parts: [] }` ("nothing to read": the caller uses the title at
+  once); null always means "not now" (the caller retries).
 - **Pictures**: the newest message's uploaded rasters (`pictureParts`, `selectImages` with max 4), from the
   image cache or `media.download` until the deadline (`gatherImages` with `keepBytes`), the type the bytes
-  are, each copied into its own `Uint8Array` (a Buffer can be a view on Node's shared pool, and the
+  are, whole (`isWhole`: PNG ends with IEND, JPEG with FF D9, GIF with 3B, WebP's RIFF size is the length
+  minus 8; a truncated one is dropped alone), each copied into its own `Uint8Array` (a Buffer can be a view on Node's shared pool, and the
   registry's `structuredClone` copies the whole `ArrayBuffer`).
 - **Bounds**: `lib/limit.js` (bronos.jira's limiter, copied; `CONTENT_LIMIT`: 1 at a time, 30 a minute,
   queue 0); 20 s for the whole call (`io.contentWaitMs` in the suites), the reads aborted at the deadline;

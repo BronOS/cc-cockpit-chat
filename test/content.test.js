@@ -1,5 +1,5 @@
 'use strict'
-// The inbox feed's content(id) (design §4; spec review A1-A3, A7, A9-A13, A43-A44): the newest 20
+// The inbox feed's content(id) (docs/design.md, "Full conversations for other plugins"): the newest 20
 // messages of the conversation cut at the item's rev, the person's own marked self, the newest message's
 // pictures as checked and copied bytes, the caps and the cut, every null (unknown id, an alert group,
 // signed out, blocked, backing off, a 429, busy, past the deadline, the setting off, behind the feed, no
@@ -9,7 +9,8 @@ const assert = require('node:assert/strict')
 const host = require('../dist/host')
 const { revWindow, conversationParts, fitParts, CAPS } = require('../dist/lib/content')
 const { createLimiter, CONTENT_LIMIT } = require('../dist/lib/limit')
-const { fakeGoogle, fakeOAuth, fakeCtx, fakeTriage, tokens, fixture, json, msg, ago, picture, NOW, S, U } = require('./fakes')
+const { fakeGoogle, fakeOAuth, fakeCtx, fakeTriage, tokens, fixture, json, msg, ago, picture, wholePicture, world, NOW, S, U } = require('./fakes')
+const { isWhole } = require('../dist/lib/images')
 
 const CLIENT_FILE = JSON.stringify(fixture('client_secret.json'))
 const T1 = `${S.team}/threads/T1`
@@ -62,6 +63,7 @@ test('features: content by default, none with the setting off; content is a meth
 
 test('a DM: its messages oldest first, the person\'s own marked self, the rev the feed told, the newest message\'s picture copied', async () => {
   const b = await signedIn()
+  b.google.world.media['RES-A1'] = wholePicture('png', 80)
   const item = await itemOf(b, S.dm)
   const n = b.google.calls.length
   const c = await b.content(S.dm)
@@ -95,15 +97,18 @@ test('a thread: only its messages, through the thread filter', async () => {
   await b.h.stop()
 })
 
-test('rev: the person\'s own later reply stays; a newer message from someone else, or the rev\'s message gone, is null', async () => {
+test('rev: the person\'s own later reply stays, a newer message from someone else is left out, the rev\'s message gone is null', async () => {
   const b = await signedIn()
+  const item = await itemOf(b, S.dm)
   const list = b.google.world.messages[S.dm]
   list.push(msg(S.dm, 'D3', { from: U.me, at: ago(5), text: 'On it' }))
   const c = await b.content(S.dm)
   assert.deepEqual(c.parts.map((p) => p.text.split('\n')[0]).slice(-1), ['On it'])
   assert.equal(c.parts[2].self, true)
   list.push(msg(S.dm, 'D4', { from: U.ann, at: ago(2), text: 'Thanks!' }))
-  assert.equal(await b.content(S.dm), null, 'the feed is behind: the next poll brings the rev')
+  const d = await b.content(S.dm)
+  assert.equal(d.rev, item.rev, 'still the rev the feed told')
+  assert.deepEqual(d.parts.map((p) => p.text.split('\n')[0]).slice(1), [c.parts[1].text.split('\n')[0], 'On it'], "Ann's newer message left out")
   b.google.world.messages[S.dm] = list.filter((m) => !m.name.endsWith('/D2') && !m.name.endsWith('/D4'))
   assert.equal(await b.content(S.dm), null, 'the rev\'s message is not among those read')
   await b.h.stop()
@@ -183,6 +188,44 @@ test('past the deadline: null, and the next call runs', async () => {
   await b.h.stop()
 })
 
+test('a thread the feed keeps at its root (a plain reply in an unfollowed thread is not new): the root answers, the reply left out', async () => {
+  const w = world()
+  w.messages[S.team].push(msg(S.team, 'T2R1', { from: U.bob, at: ago(12), text: 'Sure', thread: 'T2', reply: true }))
+  const b = await signedIn({ google: { world: w } })
+  const id = `${S.team}/threads/T2`
+  const item = await itemOf(b, id)
+  assert.equal(item.rev, `${S.team}/messages/T2.T2`, 'the feed keeps the root as the rev')
+  const c = await b.content(id)
+  assert.equal(c.rev, item.rev)
+  assert.deepEqual(c.parts.map((p) => p.text), ['Lunch at noon?'])
+  await b.h.stop()
+})
+
+test('only deleted messages: an answer with no parts (nothing to read), not null', async () => {
+  const b = await signedIn()
+  const item = await itemOf(b, S.dm)
+  for (const m of b.google.world.messages[S.dm]) m.deleteTime = ago(1)
+  assert.deepEqual(await b.content(S.dm), { rev: item.rev, parts: [] })
+  await b.h.stop()
+})
+
+test('pictures checked at both ends: a truncated one is dropped alone', async () => {
+  const w = world()
+  const d2 = w.messages[S.dm][1]
+  d2.attachment = ['png', 'jpeg', 'gif', 'png'].map((t, i) => ({ name: `${S.dm}/messages/D2/attachments/Q${i}`, contentName: `q${i}.${t}`, contentType: `image/${t}`, source: 'UPLOADED_CONTENT', attachmentDataRef: { resourceName: `RES-Q${i}` } }))
+  w.media['RES-Q0'] = wholePicture('png', 120)
+  w.media['RES-Q1'] = wholePicture('jpeg', 120).subarray(0, 110)
+  w.media['RES-Q2'] = wholePicture('gif', 120)
+  w.media['RES-Q3'] = picture('png', 120)
+  const b = await signedIn({ google: { world: w } })
+  const c = await b.content(S.dm)
+  assert.deepEqual(c.images.map((i) => i.name).sort(), ['q0.png', 'q2.gif'])
+  for (const t of ['png', 'jpeg', 'gif', 'webp']) assert.ok(isWhole(wholePicture(t, 100)), t)
+  for (const t of ['png', 'jpeg', 'gif']) assert.ok(!isWhole(picture(t, 100)), `${t} without its end`)
+  assert.ok(!isWhole(wholePicture('webp', 100).subarray(0, 90)), 'webp shorter than its RIFF size')
+  await b.h.stop()
+})
+
 test('a bad picture is dropped alone: the text still comes', async () => {
   const b = await signedIn()
   b.google.world.media['RES-A1'] = Buffer.from('not a picture, only some text here')
@@ -233,7 +276,7 @@ test('revWindow: oldest first, the rev message required, only the person\'s own 
   const b = raw(2)
   const mine = raw(3, { from: U.me })
   assert.deepEqual(revWindow([mine, b, a], b.name, opts.mine).map((m) => m.name), [a.name, b.name, mine.name])
-  assert.equal(revWindow([raw(4), b, a], b.name, opts.mine), null)
+  assert.deepEqual(revWindow([raw(4), mine, b, a], b.name, opts.mine).map((m) => m.name), [a.name, b.name, mine.name], 'a newer message from someone else is left out')
   assert.equal(revWindow([a], b.name, opts.mine), null)
 })
 
@@ -248,4 +291,40 @@ test('the content limit: 1 at a time, 30 a minute, nothing waits; refusals carry
   const m = createLimiter({ ...CONTENT_LIMIT, now: () => NOW })
   for (let i = 0; i < 30; i++) await m.run(async () => i)
   await assert.rejects(m.run(async () => 0), /^Error: chat: too many/)
+})
+
+test('an Alerts-lane conversation (inside an alert group) is an item: its bot messages come, from "Name (bot)"', async () => {
+  const b = await signedIn()
+  assert.ok(await itemOf(b, S.alerts), 'the conversation of the group is a feed item')
+  const c = await b.content(S.alerts)
+  assert.deepEqual(c.parts.map((p) => p.from), ['Grafana (bot)', 'Grafana (bot)'])
+  assert.match(c.parts[1].text, /node-2/)
+  await b.h.stop()
+})
+
+test('pictures: the newest message\'s only (an own reply after it has none: no pictures), at most 4 of one message', async () => {
+  const w = world()
+  const d2 = w.messages[S.dm][1]
+  d2.attachment = Array.from({ length: 6 }, (_, i) => ({ name: `${S.dm}/messages/D2/attachments/P${i}`, contentName: `p${i}.png`, contentType: 'image/png', source: 'UPLOADED_CONTENT', attachmentDataRef: { resourceName: `RES-P${i}` } }))
+  for (let i = 0; i < 6; i++) w.media[`RES-P${i}`] = wholePicture('png', 100 + i)
+  const b = await signedIn({ google: { world: w } })
+  const c = await b.content(S.dm)
+  assert.equal(c.images.length, 4)
+  b.google.world.messages[S.dm].push(msg(S.dm, 'D3', { from: U.me, at: ago(5), text: 'On it' }))
+  const after = await b.content(S.dm)
+  assert.ok(after.parts.length === 3 && !('images' in after), 'the newest message (the person\'s reply) has no pictures')
+  await b.h.stop()
+})
+
+test('a 429 on a picture: the text still comes, and no content read before Retry-After', async () => {
+  let t = NOW
+  const b = await signedIn({ google: { fail: { media: { status: 429, body: { error: { code: 429, message: 'slow down' } } } } }, now: () => t })
+  const c = await b.content(S.dm)
+  assert.ok(c.parts.length && !('images' in c))
+  const n = b.google.calls.length
+  t += 30000
+  assert.equal(await b.content(S.dm), null)
+  assert.equal(b.google.calls.length, n)
+  assert.equal(b.h.S.backoffMinutes, 0)
+  await b.h.stop()
 })

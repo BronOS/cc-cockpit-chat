@@ -537,4 +537,19 @@ function fakeTriage() {
   return t
 }
 
-module.exports = { fixture, fakeGoogle, fakeOAuth, fakeSecrets, fakeStorage, fakeCtx, fakeTriage, tokens, world, msg, ago, tmpDir, picture, json, CHAT, PEOPLE, OAUTH, NOW, ME_EMAIL, CLIENT_ID, CLIENT_SECRET, SETTINGS_CLIENT, ALL_SCOPES, U, S, NAMES }
+/**
+ * A picture whose bytes are whole at both ends (the inbox feed's content checks the end too): PNG with its
+ * IEND chunk, JPEG with FF D9, GIF with 3B, WebP with its RIFF size. `size` is the total length.
+ */
+function wholePicture(type = 'png', size = 64) {
+  const tail = { png: Buffer.from('0000000049454e44ae426082', 'hex'), jpeg: Buffer.from([0xff, 0xd9]), gif: Buffer.from([0x3b]), webp: Buffer.alloc(0) }[type]
+  if (type === 'webp') {
+    const b = Buffer.concat([Buffer.from('RIFF', 'latin1'), Buffer.alloc(4), Buffer.from('WEBP', 'latin1'), Buffer.alloc(Math.max(0, size - 12), 7)])
+    b.writeUInt32LE(b.length - 8, 4)
+    return b
+  }
+  const head = picture(type, 0)
+  return Buffer.concat([head, Buffer.alloc(Math.max(0, size - head.length - tail.length), 7), tail])
+}
+
+module.exports = { wholePicture, fixture, fakeGoogle, fakeOAuth, fakeSecrets, fakeStorage, fakeCtx, fakeTriage, tokens, world, msg, ago, tmpDir, picture, json, CHAT, PEOPLE, OAUTH, NOW, ME_EMAIL, CLIENT_ID, CLIENT_SECRET, SETTINGS_CLIENT, ALL_SCOPES, U, S, NAMES }

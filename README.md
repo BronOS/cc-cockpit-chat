@@ -128,12 +128,12 @@ need an app with `ctx.overlay.buttons` (0.10).
 `content`): another plugin that reads the feed, such as an on-device summary that writes the row's line,
 may ask for a conversation's newest 20 messages (oldest first, yours marked, mentions named, deleted
 messages and quoted snapshots left out) and the newest message's pictures (at most 4, png, jpeg, gif or
-webp, at most 700 KiB each). The setting **Let other plugins read full items** (on by default)
+webp, at most 700 KiB each, checked to be whole). The setting **Let other plugins read full items** (on by default)
 controls it. Off, `features()` leaves `content` out and the call answers nothing; changing it sends
 Inbox's readers a `sync` so they notice. Every plugin of a window runs in one process, so this is not a
 security boundary, only your choice. Unlike the rest of the feed this reads Google Chat with your sign-in,
-so it is bounded: only a conversation the feed lists and only for the `rev` the feed last told (a newer
-message from someone else waits for the next poll; your own replies after it are included), one at a time
+so it is bounded: only a conversation the feed lists and only for the `rev` the feed last told (messages
+from others after it are left out; your own replies after it are included), one at a time
 and 30 a minute with no queue, 20 seconds for the whole call, nothing while signed out, blocked or backing
 off, or after a 429 on such a read (until its Retry-After). A message is capped at 2,500 characters, 50,000
 in all. A failure there never touches the panel's state or the feed's.

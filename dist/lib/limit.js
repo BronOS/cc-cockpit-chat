@@ -48,7 +48,7 @@ function createLimiter(o) {
   }
 }
 
-// The inbox feed's content(id) (spec review A2, A43): one at a time, 30 a minute, nothing waits.
+// The inbox feed's content(id): one at a time, 30 a minute, nothing waits.
 const CONTENT_LIMIT = Object.freeze({ concurrency: 1, perMinute: 30, queue: 0, what: 'full items', prefix: 'chat' })
 
 module.exports = { createLimiter, CONTENT_LIMIT }
