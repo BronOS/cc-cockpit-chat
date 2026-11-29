@@ -68,7 +68,7 @@ test('the schema and settings.js agree: every property is read, every default th
   const { cfg } = readSettings({})
   assert.deepEqual(Object.keys(props.lanes.properties), LANE_IDS)
   assert.deepEqual(props.lanes.default, cfg.lanes)
-  for (const k of ['rowsPerLane', 'days', 'messagesPerSpace', 'recentDays', 'maxRecent', 'recentPerSpace', 'pollMinutes', 'markReadOnOpen', 'triageText']) {
+  for (const k of ['rowsPerLane', 'days', 'messagesPerSpace', 'recentDays', 'maxRecent', 'recentPerSpace', 'pollMinutes', 'markReadOnOpen', 'triageText', 'shareFullItems']) {
     assert.ok(k in props, k)
     assert.deepEqual(props[k].default, cfg[k], k)
     if (props[k].type === 'integer') {
@@ -78,6 +78,12 @@ test('the schema and settings.js agree: every property is read, every default th
   }
   assert.equal(props.markReadOnOpen.type, 'boolean')
   assert.equal(props.markReadOnOpen.default, false)
+  // "Let other plugins read full items" (the inbox feed's content): on by default, off only when exactly false.
+  assert.equal(props.shareFullItems.type, 'boolean')
+  assert.equal(props.shareFullItems.default, true)
+  assert.equal(props.shareFullItems.title, 'Let other plugins read full items')
+  assert.equal(readSettings({ shareFullItems: false }).cfg.shareFullItems, false)
+  assert.equal(readSettings({ shareFullItems: 'no' }).cfg.shareFullItems, true)
   assert.equal(props.alertBots.items.maxLength, 100)
 })
 

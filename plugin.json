@@ -163,6 +163,12 @@
               }
             ],
             "default": "full"
+          },
+          "shareFullItems": {
+            "type": "boolean",
+            "title": "Let other plugins read full items",
+            "description": "On: other plugins of this project that read the Inbox feed (an on-device summary, for example) may ask for a conversation's newest 20 messages and the newest message's pictures. Off: they see only what Inbox shows (the title and the latest message's first line).",
+            "default": true
           }
         }
       }

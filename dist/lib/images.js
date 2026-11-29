@@ -172,6 +172,8 @@ async function prune(dir, maxFiles, maxBytes) {
  * @param {ReturnType<typeof imageCache>} o.cache
  * @param {number} [o.waitMs]
  * @param {AbortSignal} [o.signal] the host's stop
+ * @param {boolean} [o.keepBytes] each asset also carries `bytes`, the checked Buffer (the inbox feed's
+ *   `content` hands on bytes, not a data URL)
  */
 async function gatherImages(o) {
   const waitMs = o.waitMs === undefined ? WAIT_MS : o.waitMs
@@ -229,7 +231,7 @@ async function gatherImages(o) {
     if (!d || d.dataUrl.length > MAX_DATAURL_CHARS || total + d.dataUrl.length > MAX_TOTAL_CHARS) continue
     total += d.dataUrl.length
     const id = assetId(a)
-    assets.push({ id, name: a.name, mime: d.mime, dataUrl: d.dataUrl })
+    assets.push({ id, name: a.name, mime: d.mime, dataUrl: d.dataUrl, ...(o.keepBytes ? { bytes: buf } : {}) })
     byKey.set(key, id)
   }
   const missing = todo.filter((a) => !got.has(partKey(a)) && !failed.some((f) => f.name === a.name)).length

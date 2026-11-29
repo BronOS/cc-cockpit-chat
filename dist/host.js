@@ -31,6 +31,8 @@ const { applyMark, NO_TARGET_TEXT } = require('./lib/readstate')
 const { conversationDocument, pictureParts } = require('./lib/document')
 const { readableText, discussPrompt } = require('./lib/readable')
 const { selectImages, gatherImages, imageCache, MAX_IMAGE_BYTES, WAIT_MS } = require('./lib/images')
+const { revWindow, conversationParts, CAPS: CONTENT_CAPS } = require('./lib/content')
+const { createLimiter, CONTENT_LIMIT } = require('./lib/limit')
 const { pickTab } = require('./lib/actions')
 const { makePage } = require('../vendor/cc-kit/host/shared-page')
 const { headerSpec } = require('./lib/header')
@@ -48,6 +50,10 @@ const TRIAGE_CHUNK = 500 // triage.classify takes at most 500 items a call
 const ROWS_PER_LANE = 300 // the panel message stays far below the 1 MiB post limit
 const CLI_WAIT_MS = 25000 // `ccc` gives a handler 30 s
 const IMAGE_TIMEOUT_MS = 20000
+// The inbox feed's content(id): the whole call, messages, names and pictures, answers within this (design §4).
+const CONTENT_WAIT_MS = 20000
+const CONTENT_IMAGES = 4 // pictures handed on per item (design §4)
+const CONTENT_RATE_MS = 60000 // after a 429 on a content read with no Retry-After
 const BACKOFF_MAX_MINUTES = 30
 const THREAD_PAGE = 100 // the view: a thread, all of it (its newest 100)
 const CHAT_PAGE = 50 // the view: a DM, group chat or flat space, its newest 50
@@ -400,6 +406,7 @@ function start(ctx, io = {}) {
   // ---- settings ----
 
   ctx.onSettingsChange(async () => {
+    const shareBefore = cfg().shareFullItems
     S.settings = readSettings(ctx.settings.project)
     if (!auth) return postState()
     try {
@@ -411,7 +418,10 @@ function start(ctx, io = {}) {
     }
     reschedule()
     rebuild()
-    emitFeed() // a lane switched off or a shorter Recent: those items are gone now
+    // A lane switched off or a shorter Recent: those items are gone now. The share setting changes
+    // `features()`, which no event announces: a `sync` tells every reader to read them again (L2, A11).
+    if (shareBefore !== cfg().shareFullItems) forceSync()
+    else emitFeed()
     postState()
     if (signedIn()) void pollNow('settings', true)
   })
@@ -1264,6 +1274,16 @@ function start(ctx, io = {}) {
     }
   }
 
+  /** A `sync` now, whatever changed (once the first one went out). */
+  function forceSync() {
+    if (S.stopped || !sent.started || !ctx.services || typeof ctx.services.emit !== 'function') return
+    try {
+      feedEmit('sync', feedSync())
+    } catch (e) {
+      ctx.log.warn('inbox-feed:', e && e.message ? e.message : e)
+    }
+  }
+
   void ready.then(() => {
     if (S.stopped || !ctx.services || typeof ctx.services.emit !== 'function') return
     sent.started = true
@@ -1320,13 +1340,122 @@ function start(ctx, io = {}) {
     }
   }
 
+  // ---- content(id): the conversation in full for another plugin (design §4; spec review A1-A3, A7, A9-A13, A43-A44) ----
+  //
+  // Unlike snapshot(), this reads Google Chat, with the person's token, for whichever plugin of the
+  // window asks (a summariser). So it is bounded on every side: only a conversation the feed lists, only
+  // for the rev the feed last told, only while "Let other plugins read full items" is on, never while
+  // signed out, blocked or backing off, 1 at a time and 30 a minute with nothing queued, and 20 s for
+  // the whole call. Every refusal and failure is null: the caller retries later, and nothing here changes
+  // the poll's state, its backoff or the feed's sync (a summary is never worth a notice).
+
+  const contentLimit = createLimiter({ ...CONTENT_LIMIT, now })
+  const contentSt = { notBefore: 0 } // a 429 on a content read: no other read before this (A2)
+  const shareOn = () => cfg().shareFullItems !== false
+
+  async function feedContent(id) {
+    if (typeof id !== 'string' || !id || id.length > feed.MAX_ID) return null
+    await ready
+    if (S.stopped || !shareOn() || !ready_() || S.backoffMinutes > 0) return null
+    if (now() < contentSt.notBefore) return null
+    const which = rowId(id)
+    // An alert group (`alert:<name>`) is a panel idea, not a feed item.
+    if (!which || which.alert) return null
+    const item = feedItemOf(id)
+    const row = item ? feed.convRowOf(S.feedRows, id) : null
+    if (!row || !row.conv || !row.conv.latest) return null
+    const ac = new AbortController()
+    const waitMs = io.contentWaitMs === undefined ? CONTENT_WAIT_MS : io.contentWaitMs
+    const deadline = Date.now() + waitMs
+    let timer
+    const late = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        ac.abort()
+        resolve(null)
+      }, waitMs)
+    })
+    const run = contentLimit.run(() => readContent(which, item.rev, row.conv.latest.id, AbortSignal.any([abort.signal, ac.signal]), deadline)).catch((e) => {
+      const m = e && e.message ? e.message : String(e)
+      // The limiter's busy / too many is the caller's pace, not news; anything else is one line, no text.
+      if (!/^chat: (too many|busy)/.test(m) && !ac.signal.aborted) ctx.log.info(`content of a conversation: ${m}`)
+      return null
+    })
+    try {
+      return await Promise.race([run, late])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** The newest 20 messages for `rev`, or null (behind the feed, no words, signed out or settings moved meanwhile). */
+  async function readContent(which, rev, latestId, signal, deadline) {
+    const gen = S.gen
+    const moved = () => S.stopped || !shareOn() || !ready_() || S.gen !== gen
+    const self = me()
+    let raws
+    try {
+      raws = (await chat.messages(which.space, { pageSize: CONTENT_CAPS.messages, thread: which.thread || null }, signal)).messages
+    } catch (e) {
+      if (e && e.kind === 'rate') contentSt.notBefore = now() + (Number.isFinite(e.retryAfter) && e.retryAfter > 0 ? e.retryAfter * 1000 : CONTENT_RATE_MS)
+      throw e
+    }
+    if (moved()) return null
+    const compact = raws.map(compactMessage)
+    const byName = new Map(compact.map((m) => [m.id, m]))
+    const mine = (raw) => Boolean(self) && (byName.get(raw.name) || compactMessage(raw)).sender === self
+    // Only for the rev the feed last told (A1).
+    const msgs = revWindow(raws, latestId, mine)
+    if (!msgs) return null
+    S.names.learn(compact)
+    // Names nobody gave yet: one lookup within the deadline (its failure only leaves "unknown user").
+    const ids = unique(compact.flatMap((m) => [m.bot ? '' : m.sender, ...m.mentions])).filter((u) => u && u !== self)
+    await lookUp(S.names, ids, (chunk, sig) => chat.people(chunk, sig), signal).catch(() => null)
+    if (moved()) return null
+    const senderOf = (raw) => senderLabel(byName.get(raw.name) || compactMessage(raw), S.names, self)
+    const nameOf = (u) => (u === self ? 'you' : S.names.get(u))
+    const parts = conversationParts(msgs, { senderOf, nameOf, me: self, mine })
+    if (!parts.length) return null
+    const out = { rev, parts }
+    const images = await contentImages(msgs, signal, deadline)
+    if (moved()) return null
+    if (images.length) out.images = images
+    return out
+  }
+
+  /**
+   * The newest message's pictures (A9): its uploaded png, jpeg, gif or webp files, at most 4, each at
+   * most 700 KiB, the bytes checked (the type sent is the one the bytes are), from the window's image
+   * cache or downloaded until the call's deadline; what is not there by then is left out and the text
+   * still goes. The bytes are copied into their own Uint8Array: a small Buffer can be a view on Node's
+   * shared pool, and the registry's structuredClone would hand the whole pool to the caller.
+   */
+  async function contentImages(msgs, signal, deadline) {
+    const newest = [...msgs].reverse().find((m) => !(m.deleteTime || m.deletionMetadata))
+    const { wanted } = selectImages(newest ? pictureParts(newest) : [], { max: CONTENT_IMAGES })
+    if (!wanted.length) return []
+    const r = await gatherImages({
+      wanted,
+      download: (img, sig) => chat.media(img.resourceName, { maxBytes: MAX_IMAGE_BYTES, signal: sig || signal, timeoutMs: IMAGE_TIMEOUT_MS }),
+      cache: imgCache(),
+      waitMs: Math.max(0, deadline - Date.now() - 1000),
+      signal,
+      keepBytes: true,
+    })
+    return r.assets
+      .filter((a) => a.bytes && a.bytes.length <= MAX_IMAGE_BYTES)
+      .slice(0, CONTENT_IMAGES)
+      .map((a) => ({ mime: a.mime, bytes: new Uint8Array(a.bytes), name: cut(oneLine(a.name || 'image'), 200) }))
+  }
+
   const feedService = {
     async describe() {
       return { ...feed.DESCRIBE, scope: feed.scopeLine(cfg()) }
     },
     async features() {
-      return [...feed.FEATURES]
+      return [...feed.featuresOf(cfg())]
     },
+    // Answers null when 'content' is not in features() (the setting off), so a stale read is harmless.
+    content: (id) => feedContent(id),
     // From the cache only: never a Google call, so Inbox can ask whenever a provider joins.
     async snapshot() {
       await ready
