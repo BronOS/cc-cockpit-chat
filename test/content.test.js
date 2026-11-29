@@ -352,9 +352,8 @@ test('a thread longer than the 20 read: its opening message is read too (one old
   await b.h.stop()
 })
 
-// ---- Verify round 1 ----
 
-test('R1: a failure logs a fixed category and the status, never the API body', async () => {
+test('a failure logs a fixed category and the status, never the API body', async () => {
   let fail = false
   const routes = (u) => (fail && u.pathname.endsWith(`/${S.dm}/messages`) ? json({ error: { code: 500, message: 'SECRET-BODY from Google' } }, 500) : undefined)
   const b = await signedIn({ google: { routes } })
@@ -366,7 +365,7 @@ test('R1: a failure logs a fixed category and the status, never the API body', a
   await b.h.stop()
 })
 
-test('C2: after a 429 on the names lookup, no picture is downloaded', async () => {
+test('after a 429 on the names lookup, no picture is downloaded', async () => {
   const { createNames } = require('../dist/lib/names')
   let people429 = false
   const routes = (u) => (people429 && /people/.test(u.origin + u.pathname) ? json({ error: { code: 429, message: 'Resource has been exhausted', status: 'RESOURCE_EXHAUSTED' } }, 429) : undefined)
@@ -383,7 +382,7 @@ test('C2: after a 429 on the names lookup, no picture is downloaded', async () =
   await b.h.stop()
 })
 
-test('C1: the rev is the one Inbox was last told: a view rebuilt to another rev answers null', async () => {
+test('the rev is the one Inbox was last told: a view rebuilt to another rev answers null', async () => {
   const b = await signedIn()
   const told = await itemOf(b, S.dm)
   // The view moves on (a rebuild) before the feed's next event: its row now names another latest message.
@@ -395,7 +394,7 @@ test('C1: the rev is the one Inbox was last told: a view rebuilt to another rev 
   await b.h.stop()
 })
 
-test('C3: a stalled start holds no caller past the deadline, and only one takes the slot', async () => {
+test('a stalled start holds no caller past the deadline, and only one takes the slot', async () => {
   const { fakeCtx: fc, fakeOAuth: fo, tokens: tk } = require('./fakes')
   const reg = tk()
   const google = fakeGoogle({ tokens: reg })
@@ -416,7 +415,7 @@ test('C3: a stalled start holds no caller past the deadline, and only one takes 
   await h.stop()
 })
 
-test('C4: the call\'s requests are aborted once it answers', async () => {
+test('the call\'s requests are aborted once it answers', async () => {
   let sig = null
   const routes = (u, init) => {
     if (u.pathname.endsWith(`/${S.dm}/messages`)) sig = init.signal
@@ -430,7 +429,7 @@ test('C4: the call\'s requests are aborted once it answers', async () => {
   await b.h.stop()
 })
 
-test('C5: content reads the image cache but never writes it', async () => {
+test('content reads the image cache but never writes it', async () => {
   const fs = require('node:fs')
   const path = require('node:path')
   const b = await signedIn()
