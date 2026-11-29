@@ -1369,6 +1369,14 @@ function start(ctx, io = {}) {
     })
   }
 
+  let readyDone = false
+  void ready.then(() => (readyDone = true))
+
+  /** The refusals that need the stored state: stopped, signed out or blocked, backing off, held. */
+  function stateRefused() {
+    return S.stopped || !shareOn() || !ready_() || S.backoffMinutes > 0 || now() < contentSt.notBefore
+  }
+
   /** `http 500`, `rate 429`, `network`...: the error's kind and status, never its text (Google's body). */
   function failureCategory(e) {
     const kind = e && typeof e.kind === 'string' && /^[a-z]{1,20}$/.test(e.kind) ? e.kind : 'error'
@@ -1385,6 +1393,10 @@ function start(ctx, io = {}) {
     // number of callers each waiting on it.
     const which = rowId(id)
     if (!which || which.alert || !shareOn() || !sent.items.has(id) || now() < contentSt.notBefore) return null
+    // Once the stored state is loaded (the usual case), the refusals that need it come first too: calls
+    // while signed out, blocked or backing off would otherwise use up the minute, and the first call after
+    // the poll recovers would be refused.
+    if (readyDone && stateRefused()) return null
     const ac = new AbortController()
     const waitMs = io.contentWaitMs === undefined ? CONTENT_WAIT_MS : io.contentWaitMs
     const deadline = Date.now() + waitMs
@@ -1399,9 +1411,7 @@ function start(ctx, io = {}) {
     const run = contentLimit
       .run(async () => {
         await Promise.race([ready, late])
-        if (signal.aborted) return null
-        if (S.stopped || !shareOn() || !ready_() || S.backoffMinutes > 0) return null
-        if (now() < contentSt.notBefore) return null
+        if (signal.aborted || stateRefused()) return null
         // The rev is the one Inbox was last told (what it asks about): a view rebuilt since then, before
         // the feed's next event, names a rev Inbox never saw, so it is null until that event goes out.
         const told = sent.items.get(id)

@@ -448,3 +448,12 @@ test('refusals that need no state spend none of the limiter\'s starts', async ()
   assert.ok(await b.content(S.dm), 'the 30 a minute are still there')
   await b.h.stop()
 })
+
+test('refusals that need state spend none of the limiter\'s starts once the state is loaded', async () => {
+  const b = await signedIn()
+  b.h.S.backoffMinutes = 5
+  for (let i = 0; i < 30; i++) assert.equal(await b.content(S.dm), null)
+  b.h.S.backoffMinutes = 0
+  assert.ok(await b.content(S.dm), 'the recovered call reads')
+  await b.h.stop()
+})
