@@ -193,6 +193,7 @@ Settings > This project > Google Chat, or from a tab: `ccc plugin config bronos.
 | `recentPerSpace` | 3 | at most this many of one space in Recent |
 | `pollMinutes` | 2 | only while the project's window is open |
 | `markReadOnOpen` | `false` | opening an unread row marks it read |
+| `shareFullItems` | `true` | "Let other plugins read full items": the Inbox feed's `content` (a conversation's newest 20 messages and the newest message's pictures for a plugin such as an on-device summary); see Inbox |
 | `triageText` | `full` | `full` or `summary` (see Privacy) |
 
 ```sh
