@@ -1357,23 +1357,46 @@ function start(ctx, io = {}) {
   function rateLimited(e) {
     if (e && e.kind === 'rate') contentSt.notBefore = now() + (Number.isFinite(e.retryAfter) && e.retryAfter > 0 ? e.retryAfter * 1000 : CONTENT_RATE_MS)
   }
-  const noting = (p) =>
-    p.catch((e) => {
+  /**
+   * A read of this call, run only while no 429 holds content reads: checked before each one (the opening
+   * message, the names, every picture), not only at entry, so a 429 on one read stops the ones after it.
+   */
+  const noting = (p) => {
+    if (now() < contentSt.notBefore) return Promise.reject(new Error('rate limited'))
+    return p().catch((e) => {
       rateLimited(e)
       throw e
     })
+  }
+
+  let readyDone = false
+  void ready.then(() => (readyDone = true))
+
+  /** The refusals that need the stored state: stopped, signed out or blocked, backing off, held. */
+  function stateRefused() {
+    return S.stopped || !shareOn() || !ready_() || S.backoffMinutes > 0 || now() < contentSt.notBefore
+  }
+
+  /** `http 500`, `rate 429`, `network`...: the error's kind and status, never its text (Google's body). */
+  function failureCategory(e) {
+    const kind = e && typeof e.kind === 'string' && /^[a-z]{1,20}$/.test(e.kind) ? e.kind : 'error'
+    return e && Number.isInteger(e.status) ? `${kind} ${e.status}` : kind
+  }
 
   async function feedContent(id) {
     if (typeof id !== 'string' || !id || id.length > feed.MAX_ID) return null
-    await ready
-    if (S.stopped || !shareOn() || !ready_() || S.backoffMinutes > 0) return null
-    if (now() < contentSt.notBefore) return null
+    // Refusals that need no stored state come before the limiter, so they spend none of its 30 starts a
+    // minute: an alert group (`alert:<name>`, a panel idea, not a feed item), an id Inbox was never told
+    // (nothing is told before the state is loaded), the setting off, a 429's hold. Then the limiter admits,
+    // the deadline starts, and the stored state's load is raced against it: a start that stalls (a slow
+    // disk) holds one caller for at most the deadline, and every other gets busy at once, instead of any
+    // number of callers each waiting on it.
     const which = rowId(id)
-    // An alert group (`alert:<name>`) is a panel idea, not a feed item.
-    if (!which || which.alert) return null
-    const item = feedItemOf(id)
-    const row = item ? feed.convRowOf(S.feedRows, id) : null
-    if (!row || !row.conv || !row.conv.latest) return null
+    if (!which || which.alert || !shareOn() || !sent.items.has(id) || now() < contentSt.notBefore) return null
+    // Once the stored state is loaded (the usual case), the refusals that need it come first too: calls
+    // while signed out, blocked or backing off would otherwise use up the minute, and the first call after
+    // the poll recovers would be refused.
+    if (readyDone && stateRefused()) return null
     const ac = new AbortController()
     const waitMs = io.contentWaitMs === undefined ? CONTENT_WAIT_MS : io.contentWaitMs
     const deadline = Date.now() + waitMs
@@ -1384,16 +1407,35 @@ function start(ctx, io = {}) {
         resolve(null)
       }, waitMs)
     })
-    const run = contentLimit.run(() => readContent(which, item.rev, row.conv.latest.id, AbortSignal.any([abort.signal, ac.signal]), deadline)).catch((e) => {
-      const m = e && e.message ? e.message : String(e)
-      // The limiter's busy / too many is the caller's pace, not news; anything else is one line, no text.
-      if (!/^chat: (too many|busy)/.test(m) && !ac.signal.aborted) ctx.log.info(`content of a conversation: ${m}`)
-      return null
-    })
+    const signal = AbortSignal.any([abort.signal, ac.signal])
+    const run = contentLimit
+      .run(async () => {
+        await Promise.race([ready, late])
+        if (signal.aborted || stateRefused()) return null
+        // The rev is the one Inbox was last told (what it asks about): a view rebuilt since then, before
+        // the feed's next event, names a rev Inbox never saw, so it is null until that event goes out.
+        const told = sent.items.get(id)
+        const item = feedItemOf(id)
+        if (!told || !item || item.rev !== told.rev) return null
+        const row = feed.convRowOf(S.feedRows, id)
+        if (!row || !row.conv || !row.conv.latest) return null
+        return readContent(which, told.rev, row.conv.latest.id, signal, deadline)
+      })
+      .catch((e) => {
+        const m = e && e.message ? e.message : String(e)
+        // The limiter's busy / too many is the caller's pace, not news. Anything else is one line with a
+        // fixed category and the HTTP status: never the error's message, which can carry Google's response
+        // body (text from outside the plugin), and never the id.
+        if (!/^chat: (too many|busy)/.test(m) && !ac.signal.aborted) ctx.log.info(`content of a conversation: ${failureCategory(e)}`)
+        return null
+      })
     try {
       return await Promise.race([run, late])
     } finally {
       clearTimeout(timer)
+      // Answered (or given up): whatever of this call still runs (a picture past the deadline's margin)
+      // is stopped, not left to finish for nobody.
+      ac.abort()
     }
   }
 
@@ -1404,19 +1446,14 @@ function start(ctx, io = {}) {
     const self = me()
     let raws
     let more
-    try {
-      ;({ messages: raws, more } = await chat.messages(which.space, { pageSize: CONTENT_CAPS.messages, thread: which.thread || null }, signal))
-    } catch (e) {
-      rateLimited(e)
-      throw e
-    }
+    ;({ messages: raws, more } = await noting(() => chat.messages(which.space, { pageSize: CONTENT_CAPS.messages, thread: which.thread || null }, signal)))
     if (moved()) return null
     // A thread longer than the 20 read: its opening message (what was asked) is not among them, so it is read
     // too, one oldest-first message, inside this call's slot and deadline (as the poll reads a thread's start
     // for a reply whose start is out of view). The first part is then the real opening, which the cut keeps.
     // Its failure only leaves the thread without it.
     if (which.thread && more && !raws.some((m) => !compactMessage(m).reply)) {
-      const start = await noting(chat.messages(which.space, { pageSize: 1, thread: which.thread, oldest: true }, signal)).then(
+      const start = await noting(() => chat.messages(which.space, { pageSize: 1, thread: which.thread, oldest: true }, signal)).then(
         (r) => r.messages[0],
         () => null,
       )
@@ -1432,7 +1469,7 @@ function start(ctx, io = {}) {
     S.names.learn(compact)
     // Names nobody gave yet: one lookup within the deadline (its failure only leaves "unknown user").
     const ids = unique(compact.flatMap((m) => [m.bot ? '' : m.sender, ...m.mentions])).filter((u) => u && u !== self)
-    await lookUp(S.names, ids, (chunk, sig) => noting(chat.people(chunk, sig)), signal).catch(() => null)
+    await lookUp(S.names, ids, (chunk, sig) => noting(() => chat.people(chunk, sig)), signal).catch(() => null)
     if (moved()) return null
     const senderOf = (raw) => senderLabel(byName.get(raw.name) || compactMessage(raw), S.names, self)
     const nameOf = (u) => (u === self ? 'you' : S.names.get(u))
@@ -1454,14 +1491,20 @@ function start(ctx, io = {}) {
    * still goes. The bytes are copied into their own Uint8Array: a small Buffer can be a view on Node's
    * shared pool, and the registry's structuredClone would hand the whole pool to the caller.
    */
+  function readOnlyCache(c) {
+    return { get: (id) => c.get(id), put: async () => {} }
+  }
+
   async function contentImages(revMessage, signal, deadline) {
     const usable = revMessage && !(revMessage.deleteTime || revMessage.deletionMetadata)
     const { wanted } = selectImages(usable ? pictureParts(revMessage) : [], { max: CONTENT_IMAGES })
     if (!wanted.length) return []
     const r = await gatherImages({
       wanted,
-      download: (img, sig) => noting(chat.media(img.resourceName, { maxBytes: MAX_IMAGE_BYTES, signal: sig || signal, timeoutMs: IMAGE_TIMEOUT_MS })),
-      cache: imgCache(),
+      download: (img, sig) => noting(() => chat.media(img.resourceName, { maxBytes: MAX_IMAGE_BYTES, signal: sig || signal, timeoutMs: IMAGE_TIMEOUT_MS })),
+      // Read only: what another plugin asks for never fills the conversation window's cache (its size is
+      // the panel's to spend).
+      cache: readOnlyCache(imgCache()),
       waitMs: Math.max(0, deadline - Date.now() - 1000),
       signal,
       keepBytes: true,

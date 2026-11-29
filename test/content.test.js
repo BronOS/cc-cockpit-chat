@@ -351,3 +351,109 @@ test('a thread longer than the 20 read: its opening message is read too (one old
   assert.equal(messageCalls(b, m).length, 1)
   await b.h.stop()
 })
+
+
+test('a failure logs a fixed category and the status, never the API body', async () => {
+  let fail = false
+  const routes = (u) => (fail && u.pathname.endsWith(`/${S.dm}/messages`) ? json({ error: { code: 500, message: 'SECRET-BODY from Google' } }, 500) : undefined)
+  const b = await signedIn({ google: { routes } })
+  fail = true
+  assert.equal(await b.content(S.dm), null)
+  const lines = b.ctx.logs.map((l) => l[1])
+  assert.ok(!lines.some((l) => l.includes('SECRET-BODY')), lines.join('\n'))
+  assert.ok(lines.some((l) => /^content of a conversation: [a-z]+ 500$/.test(l)), lines.join('\n'))
+  await b.h.stop()
+})
+
+test('after a 429 on the names lookup, no picture is downloaded', async () => {
+  const { createNames } = require('../dist/lib/names')
+  let people429 = false
+  const routes = (u) => (people429 && /people/.test(u.origin + u.pathname) ? json({ error: { code: 429, message: 'Resource has been exhausted', status: 'RESOURCE_EXHAUSTED' } }, 429) : undefined)
+  const b = await signedIn({ google: { routes } })
+  b.google.world.media['RES-A1'] = wholePicture('png', 80)
+  b.h.S.names = createNames(null, () => NOW) // nobody named yet: the call looks the senders up
+  people429 = true
+  const n = b.google.calls.length
+  const c = await b.content(S.dm)
+  const after = b.google.calls.slice(n).map((x) => x.path)
+  assert.ok(b.google.calls.slice(n).some((x) => /people/.test(x.origin + x.path)), `no people call: ${after.join(', ')}`)
+  assert.ok(!after.some((p) => /media/.test(p)), `media asked after the 429: ${after.join(', ')}`)
+  assert.ok(c === null || !c.images, 'no picture')
+  await b.h.stop()
+})
+
+test('the rev is the one Inbox was last told: a view rebuilt to another rev answers null', async () => {
+  const b = await signedIn()
+  const told = await itemOf(b, S.dm)
+  // The view moves on (a rebuild) before the feed's next event: its row now names another latest message.
+  const row = b.h.S.feedRows.find((r) => r.id === S.dm) || b.h.S.feedRows.find((r) => r.conv && r.conv.space === S.dm)
+  assert.ok(row, 'the DM row')
+  row.conv.latest = { ...row.conv.latest, id: `${S.dm}/messages/D1` }
+  const c = await b.content(S.dm)
+  assert.equal(c, null, `answered rev ${c && c.rev}, told ${told.rev}`)
+  await b.h.stop()
+})
+
+test('a stalled start holds no caller past the deadline, and only one takes the slot', async () => {
+  const { fakeCtx: fc, fakeOAuth: fo, tokens: tk } = require('./fakes')
+  const reg = tk()
+  const google = fakeGoogle({ tokens: reg })
+  const ctx = fc({ project: { ...PROJECT }, oauth: fo(reg), triage: fakeTriage() })
+  let release
+  const stall = new Promise((r) => (release = r))
+  const get = ctx.storage.get.bind(ctx.storage)
+  ctx.storage.get = async (k) => (k === 'ui' ? stall.then(() => get(k)) : get(k))
+  const h = host._start(ctx, { setInterval: () => 0, clearInterval: () => {}, fetch: google.fetch, now: () => NOW, setTimeout: () => 0, clearTimeout: () => {}, cliWaitMs: 3000, imageWaitMs: 0, contentWaitMs: 50 })
+  const content = ctx.provided['inbox-feed'].content
+  const t0 = Date.now()
+  const timeout = new Promise((r) => setTimeout(() => r('held'), 1000))
+  const got = await Promise.race([Promise.all([content(S.dm), content(S.dm), content(S.dm)]), timeout])
+  assert.deepEqual(got, [null, null, null])
+  assert.ok(Date.now() - t0 < 500, `took ${Date.now() - t0} ms`)
+  release()
+  await h.ready
+  await h.stop()
+})
+
+test('the call\'s requests are aborted once it answers', async () => {
+  let sig = null
+  const routes = (u, init) => {
+    if (u.pathname.endsWith(`/${S.dm}/messages`)) sig = init.signal
+    return undefined
+  }
+  const b = await signedIn({ google: { routes } })
+  sig = null
+  assert.ok(await b.content(S.dm))
+  assert.ok(sig, 'the content read was seen')
+  assert.equal(sig.aborted, true)
+  await b.h.stop()
+})
+
+test('content reads the image cache but never writes it', async () => {
+  const fs = require('node:fs')
+  const path = require('node:path')
+  const b = await signedIn()
+  b.google.world.media['RES-A1'] = wholePicture('png', 80)
+  const c = await b.content(S.dm)
+  assert.equal(c.images.length, 1)
+  await new Promise((r) => setTimeout(r, 20))
+  const dir = path.join(b.ctx.dataDir, 'images')
+  assert.deepEqual(fs.existsSync(dir) ? fs.readdirSync(dir) : [], [])
+  await b.h.stop()
+})
+
+test('refusals that need no state spend none of the limiter\'s starts', async () => {
+  const b = await signedIn()
+  for (let i = 0; i < 40; i++) assert.equal(await b.content('spaces/NOPE'), null)
+  assert.ok(await b.content(S.dm), 'the 30 a minute are still there')
+  await b.h.stop()
+})
+
+test('refusals that need state spend none of the limiter\'s starts once the state is loaded', async () => {
+  const b = await signedIn()
+  b.h.S.backoffMinutes = 5
+  for (let i = 0; i < 30; i++) assert.equal(await b.content(S.dm), null)
+  b.h.S.backoffMinutes = 0
+  assert.ok(await b.content(S.dm), 'the recovered call reads')
+  await b.h.stop()
+})

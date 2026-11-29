@@ -380,7 +380,8 @@ The `inbox-feed` provider declares the optional feature `content` (contract: Inb
 the summariser plugin `bronos.fm` calls it). `content(id)` answers `{ rev, parts, images? }` or null.
 
 - **Scope**: a conversation the feed lists (a space or a thread id; `alert:<name>` is a panel group, null),
-  only for the `rev` the feed last told. The read is `chat.messages(space, { pageSize: 20, thread })`, plus,
+  only for the `rev` the feed last told (`sent.items`; a view rebuilt to another rev before the feed's next
+  event answers null). The read is `chat.messages(space, { pageSize: 20, thread })`, plus,
   for a thread longer than that with no opening message among them, that opening (`{ pageSize: 1, thread,
   oldest: true }`, in the same slot and deadline; its failure only leaves it out); the
   rev's message (the row's `conv.latest`, found through `feed.convRowOf`) must be among them (`lib/content.js`
@@ -402,7 +403,12 @@ the summariser plugin `bronos.fm` calls it). `content(id)` answers `{ rev, parts
 - **Bounds**: `lib/limit.js` (bronos.jira's limiter, copied; `CONTENT_LIMIT`: 1 at a time, 30 a minute,
   queue 0); 20 s for the whole call (`io.contentWaitMs` in the suites), the reads aborted at the deadline;
   null while signed out or blocked (`ready_()`), while the poll backs off (`S.backoffMinutes`), and after a
-  429 on a content read until its Retry-After (else 60 s). None of it touches `S.error`, the backoff or the
+  429 on a content read until its Retry-After (else 60 s), checked again before each read of the call (the
+  opening message, the names, every picture). The deadline and the limiter come before the wait for the
+  stored state (`ready`), which is raced against the deadline, so a stalled start holds one caller at most.
+  When the call answers, its controller is aborted. Pictures are read from the conversation window's cache
+  but never written to it. A failure logs one line, `content of a conversation: <kind> <status>`, never the
+  error's text (it can carry Google's response body) and never the id. None of it touches `S.error`, the backoff or the
   feed's state; a client or account change during the read (`S.gen`) answers null.
 - **The setting** `shareFullItems` ("Let other plugins read full items", project, default on): off leaves
   `content` out of `features()` and answers null; a change forces a `sync` (after `await ready`), the one
