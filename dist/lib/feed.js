@@ -2,6 +2,8 @@
 // The `inbox-feed` service (v2, 0.3.0) this plugin provides to Inbox: the pure parts. The host
 // (dist/host.js) wires them to its view, its open path and its mark-read write.
 //
+// - The optional `content(id)` (lib/content.js, the host) is the one call that reads Google Chat, with
+//   its own limits; everything below is about the rest.
 // - Built only from the rows of the last view the panel shows (poll.buildView), never an API call:
 //   Inbox calls `snapshot()` whenever a provider joins and a service call has no rate limit from the
 //   app. The host keeps the last view of a signed-in run, so a signed-out or failing plugin still
@@ -26,7 +28,15 @@ const { jiraKey } = require('./triage')
 const { alertsOn } = require('./settings')
 
 const DESCRIBE = Object.freeze({ label: 'Chat', badge: 'CHAT', color: 'green', kind: 'chat' })
-const FEATURES = Object.freeze([])
+// Optional inbox-feed additions (contract v2 `features()`): `content` (the conversation in full for
+// another plugin) only while "Let other plugins read full items" is on.
+const CONTENT_FEATURES = Object.freeze(['content'])
+const NO_FEATURES = Object.freeze([])
+
+/** The feature list of the settings (`features()` answers a copy). */
+function featuresOf(cfg) {
+  return cfg && cfg.shareFullItems === false ? NO_FEATURES : CONTENT_FEATURES
+}
 const MAX_ITEMS = 1000
 const MAX_GONE = 500
 const MAX_ID = 200
@@ -147,6 +157,20 @@ function feedItems(rows, o = {}) {
   return items.sort((a, b) => b.time - a.time || (a.id < b.id ? -1 : 1)).slice(0, limit)
 }
 
+/**
+ * The conversation row behind a feed id (feedRows' conversations and the conversations of alert groups),
+ * or null: what content(id) reads its rev's message from.
+ */
+function convRowOf(rows, id) {
+  for (const r of rows) {
+    if (r.kind === 'alert') {
+      const c = r.convRows.find((x) => x.id === id)
+      if (c) return c
+    } else if (r.id === id) return r
+  }
+  return null
+}
+
 /** JSON with sorted keys: two items are the same when this is. */
 function stable(v) {
   if (Array.isArray(v)) return `[${v.map(stable).join(',')}]`
@@ -175,4 +199,4 @@ function goneChunks(ids) {
   return out
 }
 
-module.exports = { DESCRIBE, FEATURES, MAX_ITEMS, MAX_GONE, MAX_ID, CUTS, ACTION_LABELS, scopeLine, revOf, feedItem, feedRows, feedItems, diffFeed, goneChunks }
+module.exports = { DESCRIBE, CONTENT_FEATURES, featuresOf, convRowOf, MAX_ITEMS, MAX_GONE, MAX_ID, CUTS, ACTION_LABELS, scopeLine, revOf, feedItem, feedRows, feedItems, diffFeed, goneChunks }

@@ -124,6 +124,20 @@ same project. Inbox 0.2.0 reads v2; an older Inbox (v1) no longer gets Chat from
 Providing needs no newer app; Inbox 0.2.0 reading it needs cc-cockpit 0.10.0, and the toolbar buttons below
 need an app with `ctx.overlay.buttons` (0.10).
 
+**Full conversations for other plugins.** The feed also has the optional `content(id)` (feature
+`content`): another plugin that reads the feed, such as an on-device summary that writes the row's line,
+may ask for a conversation's newest 20 messages (with a long thread's opening message too; oldest first, yours marked, mentions named, deleted
+messages and quoted snapshots left out) and the pictures of the latest message from someone else (at most 4, png, jpeg, gif or
+webp, at most 700 KiB each, checked to be whole). The setting **Let other plugins read full items** (on by default)
+controls it. Off, `features()` leaves `content` out and the call answers nothing; changing it sends
+Inbox's readers a `sync` so they notice. Every plugin of a window runs in one process, so this is not a
+security boundary, only your choice. Unlike the rest of the feed this reads Google Chat with your sign-in,
+so it is bounded: only a conversation the feed lists and only for the `rev` the feed last told (messages
+from others after it are left out; your own replies after it are included), one at a time
+and 30 a minute with no queue, 20 seconds for the whole call, nothing while signed out, blocked or backing
+off, or after a 429 on such a read (until its Retry-After). A message is capped at 2,500 characters, 50,000
+in all. A failure there never touches the panel's state or the feed's.
+
 **Conversation windows.** A conversation opens in the plugin's own window (`panels/thread.html`) with the overlay type
 `inbox-item { source: "bronos.chat", id }` and the notes key `chat:<id>` (an alert group: `chat:alert:<hash>`, and no
 type). The window starts at once with `ready: 'manual'`, before the conversation is read, and shows it once it is read;
@@ -179,6 +193,7 @@ Settings > This project > Google Chat, or from a tab: `ccc plugin config bronos.
 | `recentPerSpace` | 3 | at most this many of one space in Recent |
 | `pollMinutes` | 2 | only while the project's window is open |
 | `markReadOnOpen` | `false` | opening an unread row marks it read |
+| `shareFullItems` | `true` | "Let other plugins read full items": the Inbox feed's `content` (a conversation's newest 20 messages and the latest message's pictures for a plugin such as an on-device summary); see Inbox |
 | `triageText` | `full` | `full` or `summary` (see Privacy) |
 
 ```sh

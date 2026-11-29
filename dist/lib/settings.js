@@ -62,6 +62,9 @@ function readSettings(p) {
     triageText: s.triageText === 'summary' ? 'summary' : 'full',
     // Off by default (0.2.0): opening a message to look at it must not mark it read; Mark read does.
     markReadOnOpen: s.markReadOnOpen === true,
+    // "Let other plugins read full items" (the inbox feed's `content`): on unless set to exactly false,
+    // the schema's default.
+    shareFullItems: typeof s.shareFullItems === 'boolean' ? s.shareFullItems : true,
   }
   return { cfg, problems }
 }

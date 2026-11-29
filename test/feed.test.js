@@ -207,9 +207,9 @@ const svcOf = (b) => b.ctx.provided['inbox-feed']
 test('provides inbox-feed v2 with the contract methods and describes itself with its scope', async () => {
   const { ctx, h } = boot({ project: { lanes: { spaces: false } } })
   const svc = ctx.provided['inbox-feed']
-  assert.deepEqual(Object.keys(svc).sort(), ['act', 'describe', 'features', 'snapshot'])
+  assert.deepEqual(Object.keys(svc).sort(), ['act', 'content', 'describe', 'features', 'snapshot'])
   assert.deepEqual(await svc.describe(), { label: 'Chat', badge: 'CHAT', color: 'green', kind: 'chat', scope: 'unread mentions, direct messages and alerts + read of the last 2 days (newest 10)' })
-  assert.deepEqual(await svc.features(), [])
+  assert.deepEqual(await svc.features(), ['content'], 'the share setting is on by default')
   await h.stop()
 })
 

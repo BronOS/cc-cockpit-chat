@@ -89,6 +89,22 @@ function sniff(buf) {
   return null
 }
 
+/**
+ * Whether a picture's bytes are whole, checked at the end as well as the start (the magic number alone
+ * passed a truncated PNG, which a model then described as "a black screen"): PNG ends with its IEND
+ * chunk, JPEG with the EOI marker FF D9, GIF with the trailer 3B, and WebP's RIFF size field is the
+ * length minus 8. Used where bytes are handed to another plugin (the inbox feed's content).
+ */
+function isWhole(buf) {
+  const mime = sniff(buf)
+  if (!mime) return false
+  const n = buf.length
+  if (mime === 'image/png') return n >= 20 && buf.toString('hex', n - 8) === '49454e44ae426082'
+  if (mime === 'image/jpeg') return buf[n - 2] === 0xff && buf[n - 1] === 0xd9
+  if (mime === 'image/gif') return buf[n - 1] === 0x3b
+  return buf.readUInt32LE(4) === n - 8
+}
+
 /** `{ mime, dataUrl }` of the bytes when they are a picture, else null. */
 function toDataUrl(buf) {
   const mime = sniff(buf)
@@ -172,6 +188,8 @@ async function prune(dir, maxFiles, maxBytes) {
  * @param {ReturnType<typeof imageCache>} o.cache
  * @param {number} [o.waitMs]
  * @param {AbortSignal} [o.signal] the host's stop
+ * @param {boolean} [o.keepBytes] each asset also carries `bytes`, the checked Buffer (the inbox feed's
+ *   `content` hands on bytes, not a data URL)
  */
 async function gatherImages(o) {
   const waitMs = o.waitMs === undefined ? WAIT_MS : o.waitMs
@@ -229,7 +247,7 @@ async function gatherImages(o) {
     if (!d || d.dataUrl.length > MAX_DATAURL_CHARS || total + d.dataUrl.length > MAX_TOTAL_CHARS) continue
     total += d.dataUrl.length
     const id = assetId(a)
-    assets.push({ id, name: a.name, mime: d.mime, dataUrl: d.dataUrl })
+    assets.push({ id, name: a.name, mime: d.mime, dataUrl: d.dataUrl, ...(o.keepBytes ? { bytes: buf } : {}) })
     byKey.set(key, id)
   }
   const missing = todo.filter((a) => !got.has(partKey(a)) && !failed.some((f) => f.name === a.name)).length
@@ -248,6 +266,7 @@ module.exports = {
   assetId,
   selectImages,
   sniff,
+  isWhole,
   toDataUrl,
   imageCache,
   gatherImages,
