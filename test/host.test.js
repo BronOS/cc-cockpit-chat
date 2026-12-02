@@ -789,3 +789,43 @@ test('overlay buttons: a failed Mark read shows in the notice and throws, not si
   await h.stop()
 })
 
+
+
+test('overlay buttons: Mark read closes the window once it worked, Mark unread never; both header icons like Gmail\'s', async () => {
+  const b = await signedIn()
+  const { ctx, h } = b
+  const provider = ctx.buttonProviders[0].provider
+  const [read] = await provider(itemInfo(S.dm))
+  assert.deepEqual({ id: read.id, icon: read.icon, slot: read.slot }, { id: 'markRead', icon: 'check', slot: 'icon' })
+  assert.deepEqual(await read.run(), { close: true })
+  await settle(b)
+  const [unread] = await provider(itemInfo(S.dm))
+  assert.deepEqual({ id: unread.id, icon: unread.icon, slot: unread.slot }, { id: 'markUnread', icon: 'icons/mark-unread.svg', slot: 'icon' })
+  assert.equal(await unread.run(), undefined, 'Mark unread leaves the window open')
+  await settle(b)
+  // Inbox's "Close the item after Mark read or Done" off (the window's type data): Mark read keeps it open too.
+  const keep = { ...itemInfo(S.dm), type: { name: 'inbox-item', data: { source: 'bronos.chat', id: S.dm, closeOnAction: false } } }
+  const [read2] = await provider(keep)
+  assert.equal(read2.id, 'markRead')
+  assert.equal(await read2.run(), undefined)
+  assert.ok(require('fs').existsSync(require('path').join(__dirname, '../icons/mark-unread.svg')), 'the icon ships with the plugin')
+  await h.stop()
+})
+
+test("Inbox's open with closeOnAction false puts it in the window's type; only a literal false counts", async () => {
+  for (const [opts, extra] of [
+    [{ closeOnAction: false }, { closeOnAction: false }],
+    [{ closeOnAction: true }, {}],
+    [{ closeOnAction: 'false' }, {}],
+    [{ closeOnAction: 0 }, {}],
+    [undefined, {}],
+    [null, {}],
+  ]) {
+    const b = await signedIn()
+    const svc = b.ctx.provided['inbox-feed']
+    const r = await (opts === undefined ? svc.act(S.dm, 'open') : svc.act(S.dm, 'open', opts))
+    assert.deepEqual(r, { ok: true })
+    assert.deepEqual(b.ctx.overlays[0].spec.type, { name: 'inbox-item', data: { source: 'bronos.chat', id: S.dm, ...extra } }, JSON.stringify(opts))
+    await b.h.stop()
+  }
+})

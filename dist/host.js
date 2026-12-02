@@ -684,7 +684,7 @@ function start(ctx, io = {}) {
    * earlier, a refused open reached only this panel's notice while the person clicked in Inbox, and
    * Inbox ended the item's "back" mark for an open never seen.
    */
-  async function openConversation(id, onStarted) {
+  async function openConversation(id, onStarted, keep = false) {
     const shown = () => {
       if (onStarted) onStarted()
     }
@@ -698,7 +698,7 @@ function start(ctx, io = {}) {
       shown()
       return fill(open)
     }
-    const w = startWindow(id, v)
+    const w = startWindow(id, v, keep)
     if (!w) return
     // start() returns a handle even for an overlay main refuses; the refusal only rejects result.
     const refused = await w.refusal
@@ -719,8 +719,8 @@ function start(ctx, io = {}) {
    * Reviewer overlays used. `notes` goes only to an app with ctx.notes: an older one opens the same page without
    * notes and Ask, and Discuss still works through onDiscuss.
    */
-  function startWindow(id, v) {
-    const type = overlayType(id)
+  function startWindow(id, v, keep = false) {
+    const type = overlayType(id, keep)
     let handle
     try {
       handle = ctx.overlay.start({
@@ -840,9 +840,11 @@ function start(ctx, io = {}) {
    * The `inbox-item` type of a conversation overlay (Inbox's and the buttons' key), or none for an
    * alert group row (it shows several conversations and is no feed item).
    */
-  function overlayType(id) {
+  function overlayType(id, keep = false) {
     const which = rowId(id)
-    return which && !which.alert ? { name: 'inbox-item', data: { source: ctx.pluginId, id } } : null
+    // `keep`: Inbox opened it with its "Close the item after Mark read or Done" off, so Mark read leaves the window
+    // open (`closeOnAction: false`, as Gmail's mail window carries it).
+    return which && !which.alert ? { name: 'inbox-item', data: { source: ctx.pluginId, id, ...(keep ? { closeOnAction: false } : {}) } } : null
   }
 
   /**
@@ -874,8 +876,23 @@ function start(ctx, io = {}) {
         throw new Error(r.message)
       }
     }
-    return item.actions.filter((a) => a.id !== 'open').map((a) => ({ id: a.id, label: a.label, run: () => run(a.id) }))
+    // Mark read closes the window once it worked (the person is done with it), unless Inbox asked to keep it; Mark
+    // unread never closes (a reminder for later, read now). Both are header icons, the label their tooltip.
+    const close = !(info.type.data && info.type.data.closeOnAction === false)
+    return item.actions
+      .filter((a) => a.id !== 'open')
+      .map((a) => ({
+        id: a.id,
+        label: a.label,
+        ...(ITEM_ICONS[a.id] ? { icon: ITEM_ICONS[a.id], slot: 'icon' } : {}),
+        run: async () => {
+          await run(a.id)
+          return close && a.id === 'markRead' ? { close: true } : undefined
+        },
+      }))
   }
+  // The same icons as Gmail's item buttons: core's `check`, and a plugin .svg (core has no mark-unread icon).
+  const ITEM_ICONS = { markRead: 'check', markUnread: 'icons/mark-unread.svg' }
 
   if (ctx.overlay && typeof ctx.overlay.buttons === 'function') {
     // Dropped by the app when the plugin stops.
@@ -1320,8 +1337,12 @@ function start(ctx, io = {}) {
     })
   }
 
-  /** One of the item's own actions, as a row click or the panel's mark does it. Never rejects. */
-  async function feedAct(id, action) {
+  /**
+   * One of the item's own actions, as a row click or the panel's mark does it. Never rejects. `opts` (Inbox 0.2.7+,
+   * with `open` only): `{ closeOnAction }`, Inbox's "Close the item after Mark read or Done". From another plugin,
+   * so only a literal `false` counts (the window's Mark read keeps it open).
+   */
+  async function feedAct(id, action, opts) {
     await ready
     const refuse = (message) => ({ ok: false, message: cut(oneLine(message), 300) })
     if (typeof id !== 'string' || typeof action !== 'string') return refuse('chat: act takes an item id and an action id')
@@ -1329,7 +1350,8 @@ function start(ctx, io = {}) {
     if (!item) return refuse('chat: that conversation is not in the inbox feed (refresh?)')
     if (!item.actions.some((a) => a.id === action)) return refuse(`chat: this conversation has no action "${cut(action, 40)}"`)
     try {
-      if (action === 'open') await openStarted((started) => openConversation(id, started))
+      const keep = opts !== null && typeof opts === 'object' && opts.closeOnAction === false
+      if (action === 'open') await openStarted((started) => openConversation(id, started, keep))
       else {
         const r = await markRow(id, action === 'markUnread' ? 'unread' : 'read', { quiet: true })
         if (r.error) return refuse(`chat: ${r.error}`)
@@ -1531,7 +1553,7 @@ function start(ctx, io = {}) {
       await ready
       return feedSync()
     },
-    act: (id, action) => feedAct(id, action),
+    act: (id, action, opts) => feedAct(id, action, opts),
   }
   // Providing needs nothing newer than the app's services; Inbox reading it needs 0.9.7 (useAll).
   if (ctx.services && typeof ctx.services.provide === 'function') ctx.services.provide('inbox-feed', feedService)

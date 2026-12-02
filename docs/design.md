@@ -366,6 +366,10 @@ Gmail. No ↗.
 - Every conversation, alert groups included: `notes: { key }` (`chat:<id>`, `chat:alert:<hash>`;
   only when the app has `ctx.notes`), `onDiscuss` (the latest messages, capped at 4000 characters)
   and `onAsk` (the readable text). An alert group has no `inbox-item` type.
+- The item buttons on our own `inbox-item` windows (`overlayButtons`, 0.5.1): Mark read and Mark unread are header icons
+  (`slot: 'icon'`; core `check` and `icons/mark-unread.svg`, as Gmail's). Mark read answers `{ close: true }` after it
+  worked unless the type data has `closeOnAction: false` (Inbox's open passes `{ closeOnAction: false }` to `act`,
+  a literal false only, kept in the type as Gmail does); Mark unread never closes.
 - Mark read on open (`markReadOnOpen`): once, when an owner's copy is connected and the conversation
   is in the window; never for a guest's copy.
 - An app without per-view copies (no `handle.onConnect`): the kit's holder mode (kit 0.1.1), one

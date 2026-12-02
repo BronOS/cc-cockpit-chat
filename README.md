@@ -19,7 +19,9 @@ message. There is no "open in Chat" link anywhere.
   (every message as a card, its pictures, its files listed), at the newest message. Select text to add
   a note or to Ask about it; the side tabs are Details and Ask (a quick answer about the conversation);
   the window's Discuss with Claude sends it, with your notes, to a Claude tab or a new session.
-- **Mark read / Mark unread** on each row, and `ccc chat read|unread <id>`.
+- **Mark read / Mark unread** on each row, and `ccc chat read|unread <id>`. In a conversation window opened
+  from Inbox they are header icons (✓ and ◉); Mark read closes the window once it worked (0.5.1), unless Inbox's
+  "Close the item after Mark read or Done" is off; Mark unread never closes it.
 - `ccc chat ...` from any tab of the project.
 
 Each project signs in on its own: two projects can use different Google accounts.
