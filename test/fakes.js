@@ -209,7 +209,13 @@ function fakeGoogle(opts = {}) {
     if (m && u.searchParams.get('alt') === 'media') {
       const f = failOf('media')
       if (f) return f
-      if (opts.mediaDelay) await new Promise((r) => setTimeout(r, opts.mediaDelay))
+      if (opts.mediaDelay) {
+        // As a real fetch: an abort while waiting rejects.
+        await new Promise((resolve, reject) => {
+          const t = setTimeout(resolve, opts.mediaDelay)
+          if (init.signal) init.signal.addEventListener('abort', () => (clearTimeout(t), reject(init.signal.reason)), { once: true })
+        })
+      }
       const bytes = w.media[m[1]]
       if (!bytes) return json({ error: { code: 404, message: 'no such media' } }, 404)
       return new Response(bytes, { status: 200, headers: { 'content-type': 'image/png' } })

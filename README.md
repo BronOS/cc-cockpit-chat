@@ -23,6 +23,10 @@ message. There is no "open in Chat" link anywhere.
   from the panel or from Inbox; an alert group's window has none) they are header icons (✓ and ◉); Mark read
   closes the window once it worked (0.5.1), unless Inbox opened it with its "Close the item after Mark read or
   Done" off; Mark unread never closes it.
+- **Files for Claude**: `ccc chat attachments <id>` lists a conversation's files, and `ccc chat
+  download <id> <ref>` saves one uploaded to Chat and prints its path, so Claude can read it. A
+  Google Drive file is listed with its Drive id for a Google Drive tool (the plugin has no Drive
+  access).
 - `ccc chat ...` from any tab of the project.
 
 Each project signs in on its own: two projects can use different Google accounts.
@@ -254,6 +258,9 @@ ccc chat status            client, account, user id, scopes, last poll, counts p
 ccc chat refresh           poll Google Chat now and print the counts
 ccc chat list [lane]       mentions, direct, spaces, alerts, recent
 ccc chat show <id>         a conversation as readable text (never marks it read)
+ccc chat attachments <id>  its files, each with a ref (Google Drive files with their Drive id)
+ccc chat download <id> <ref> [folder]
+                           save an uploaded file and print its path
 ccc chat read <id>         mark it read in Google Chat
 ccc chat unread <id>       mark it unread in Google Chat
 ccc chat login             start the Google sign-in (the browser does the rest)
@@ -264,6 +271,17 @@ ccc chat help
 
 Ids are `spaces/<id>` (a DM, group chat or flat space), `spaces/<id>/threads/<id>` (a thread) or
 `alert:<name>`, as `ccc chat list` prints them.
+
+`show` lists each file with its ref too, and Discuss with Claude ends with the download command, so
+Claude can fetch a file the conversation points at. `download` reads the conversation's newest
+messages (50, or a thread's 100) and saves the file it names, up to 25 MB, through the same Chat
+call and scope as the pictures (no new permission). The file keeps the sender's name, made safe (no
+folders, no hidden or control characters; a `CLAUDE.md` or `AGENTS.md` is saved as `chat-CLAUDE.md`
+so no later session reads it as instructions), readable by you only, and never written over an
+existing file: `plan (2).pdf` when `plan.pdf` is there. With no folder it goes to the plugin's `downloads` folder in the project's
+data, where files older than a week are deleted at the next download; a folder you name is kept as
+it is. Files uploaded to Chat only: a Google Drive file needs Drive access, which the plugin does
+not ask for, so `download` prints its Drive id and link instead.
 
 ## Privacy
 

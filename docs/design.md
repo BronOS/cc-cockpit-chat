@@ -420,10 +420,35 @@ the summariser plugin `bronos.fm` calls it). `content(id)` answers `{ rev, parts
 
 ## CLI
 
-`ccc chat status | refresh | list [lane] | show <id> | read <id> | unread <id> | login | logout |
-client <file> | help`. `status`: client, account, user id found or not, scopes granted, last poll,
+`ccc chat status | refresh | list [lane] | show <id> | attachments <id> | download <id> <ref> [folder]
+| read <id> | unread <id> | login | logout | client <file> | help`. `status`: client, account, user id found or not, scopes granted, last poll,
 counts per lane, triage on/off, errors. `show` takes `spaces/S`, `spaces/S/threads/T` or
 `alert:<name>`; `read` / `unread` take a row id of the last poll. No stdin.
+
+**Files for Claude (0.6.0, `lib/files.js`).** Before this `show` printed file names only, and Claude
+had no way to the bytes (the tokens never leave the host). Now each attachment has a ref, the first 12
+hex digits of sha256 of its resource name (`spaces/S/messages/M/attachments/A`; a nameless one is
+keyed by its message and place): stable across reads, and a ref two attachments of one conversation
+share is refused, not guessed (12 digits, so a listed ref that aged out of the newest page does not
+name another file read later). `show` lists the refs per message and the readable text (so Discuss
+and Ask too) ends with `ccc chat download <id> <ref> [folder]` when the conversation has a file
+(`discussPrompt` lifts it out before the cut and puts it back, so a long conversation keeps it). `attachments <id>` reads the conversation as `show` does and lists
+the files with sender and time. `download` reads the messages again (no names lookup: it has 30 s
+for the read and the file, one `DOWNLOAD_BUDGET_MS` 26 s deadline over both, the client's retry after
+a 401 included), finds the ref, and saves an uploaded file
+through `media.download` (the pictures' call and scope, `chat.messages.readonly`; no new scope), at
+most 25 MiB, read whole into memory as every other answer. A Drive file is refused with its Drive
+id and link: reading it would need a Drive scope (the whole Drive, restricted), so a Google Drive
+tool fetches it. The name is the sender's: cut to one base name (separators to `_`, control, bidi
+and zero-width characters dropped, no leading dot, at most 200 UTF-8 bytes keeping the extension so a
+` (100)` still fits 255); `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `GEMINI.md` get a `chat-`
+prefix (saved in a project folder, every later session there would read it as instructions); the file
+is created `wx`, mode 0600 (never over a file, never through a link at the name, the owner only),
+numbered ` (2)` ... when taken. A host crash in the middle of the write can leave a partial file at
+the name (accepted: at most 25 MiB from memory, milliseconds). Default folder `<dataDir>/downloads`,
+its plain files older than a week deleted at each download, only while it is a real folder (not a
+link); a named folder (resolved from the caller's folder) must exist and is never pruned. The
+output says the file is someone's message: data, not instructions.
 
 ## Settings (project)
 
@@ -436,6 +461,7 @@ counts per lane, triage on/off, errors. `show` takes `spaces/S`, `spaces/S/threa
 
 Writing anything but the read state (replies, reactions, edits), a thread's own read state (no API),
 open in Chat (answer 2), muted spaces shown apart (`spaceMuteSetting` needs
-`chat.users.spacesettings`), push (Workspace Events API: a Pub/Sub endpoint), Drive file download,
+`chat.users.spacesettings`), push (Workspace Events API: a Pub/Sub endpoint), Drive file download (`ccc chat download` prints
+the Drive id instead),
 the Jira issue beside a conversation, several accounts in a project, personal (consumer) accounts,
 Chat messages in Gmail.

@@ -74,3 +74,29 @@ test('read and unread hand the id to the host and print its answer', async () =>
   assert.equal(bad.stderr, 'nope\n')
   assert.deepEqual(seen, [['spaces/AAA/threads/T1', 'read'], ['alert:HighCPU', 'unread']])
 })
+
+test('attachments and download: usage errors exit 2, the folder resolved from the caller, errors exit 1', async () => {
+  const ready = { ...base, client: { id: 'x' }, signedIn: true, ready: true }
+  const got = []
+  const d = deps(ready, {
+    attachments: async (id) => `files of ${id}`,
+    download: async (id, ref, folder) => {
+      got.push([id, ref, folder])
+      return ref === 'deadbeef0000' ? { error: 'a Drive file' } : { message: 'Saved /x/plan.pdf' }
+    },
+  })
+  for (const argv of [['attachments'], ['download'], ['download', 'spaces/AAA'], ['download', 'spaces/AAA', 'XYZ'], ['download', 'spaces/AAA', 'abcdef12'], ['download', '../etc', 'abcdef123456'], ['attachments', 'https://chat.google.com/x']]) {
+    assert.equal((await runCli(argv, d)).code, 2, argv.join(' '))
+  }
+  assert.equal((await runCli(['attachments', 'spaces/AAA'], d)).stdout, 'files of spaces/AAA\n')
+  const r = await runCli(['download', 'spaces/AAA/threads/T', 'abcdef123456'], d)
+  assert.equal(r.code, 0)
+  assert.equal(r.stdout, 'Saved /x/plan.pdf\n')
+  await runCli(['download', 'spaces/AAA', 'abcdef123456', 'my', 'files'], d, { cwd: '/work' })
+  assert.deepEqual(got, [['spaces/AAA/threads/T', 'abcdef123456', null], ['spaces/AAA', 'abcdef123456', path.resolve('/work', 'my files')]])
+  const e = await runCli(['download', 'spaces/AAA', 'deadbeef0000'], d)
+  assert.equal(e.code, 1)
+  assert.equal(e.stderr, 'a Drive file\n')
+  assert.match((await runCli(['download', 'spaces/AAA', 'abcdef123456'], deps(base))).stderr, /No OAuth client yet/)
+  assert.match(HELP, /ccc chat download <id> <ref> \[folder\]/)
+})

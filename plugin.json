@@ -176,8 +176,8 @@
     "cli": [
       {
         "name": "chat",
-        "summary": "Google Chat: status, refresh, list the lanes, show a conversation, mark read or unread, sign in or out, set the OAuth client",
-        "usage": "chat status | refresh | list [lane] | show <id> | read <id> | unread <id> | login | logout | client <file.json> | help"
+        "summary": "Google Chat: status, refresh, list the lanes, show a conversation, list and download its files, mark read or unread, sign in or out, set the OAuth client",
+        "usage": "chat status | refresh | list [lane] | show <id> | attachments <id> | download <id> <ref> [folder] | read <id> | unread <id> | login | logout | client <file.json> | help"
       }
     ]
   },

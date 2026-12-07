@@ -41,7 +41,7 @@ test('the manifest: id, api, entry points and files exist, the services it uses'
   assert.deepEqual(manifest.services.provides, { 'inbox-feed': 2 })
   assert.equal(manifest.contributes.cli[0].name, 'chat')
   assert.equal(manifest.contributes.cli[0].stdin, undefined, 'no subcommand reads stdin')
-  for (const sub of ['status', 'refresh', 'list', 'show', 'read', 'unread', 'login', 'logout', 'client', 'help']) assert.match(manifest.contributes.cli[0].usage, new RegExp(`\\b${sub}\\b`))
+  for (const sub of ['status', 'refresh', 'list', 'show', 'attachments', 'download', 'read', 'unread', 'login', 'logout', 'client', 'help']) assert.match(manifest.contributes.cli[0].usage, new RegExp(`\\b${sub}\\b`))
 })
 
 test('the settings schema: no regex anywhere; the secret field top-level, no default, only allowed keywords', () => {
